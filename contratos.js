@@ -320,6 +320,7 @@ async function editar(id){
     document.getElementById("data_inicial").value = data.data_inicial ?? '';
     document.getElementById("data_final").value = data.data_final ?? '';
     document.getElementById("valor").value = data.valor ?? '';
+    document.getElementById("dia_vencimento").value = data.dia_vencimento ?? '';
     document.getElementById("observacao").value = data.observacao ?? '';
 
     veiculosDoContrato = (data.contratos_veiculos || []).map(cv => cv.veiculo_id);
@@ -349,6 +350,7 @@ async function cancelarEdicao(){
     document.getElementById("data_inicial").value = '';
     document.getElementById("data_final").value = '';
     document.getElementById("valor").value = '';
+    document.getElementById("dia_vencimento").value = '';
     document.getElementById("observacao").value = '';
 
     veiculosDoContrato = [];
@@ -404,9 +406,17 @@ async function salvar(){
     const dataFinal = document.getElementById("data_final").value;
     const valorValor = document.getElementById("valor").value;
     const observacao = document.getElementById("observacao").value;
+    const diaVencStr = document.getElementById("dia_vencimento").value;
 
     if(!clienteId){
         alert('Selecione o cliente.');
+        return;
+    }
+
+    // Dia de vencimento: dia do mês (1 a 31) em que o cliente paga a fatura.
+    const diaVencimento = diaVencStr ? Number(diaVencStr) : null;
+    if(diaVencimento != null && (!Number.isInteger(diaVencimento) || diaVencimento < 1 || diaVencimento > 31)){
+        alert('Dia de vencimento deve ser um número entre 1 e 31.');
         return;
     }
 
@@ -453,6 +463,7 @@ async function salvar(){
         data_inicial: dataInicial || null,
         data_final: dataFinal || null,
         valor: valorValor ? Number(valorValor) : null,
+        dia_vencimento: diaVencimento,
         observacao: observacao || null
     };
 
