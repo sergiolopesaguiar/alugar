@@ -1,24 +1,23 @@
-// Financeiro > Faturamento - seção "Veículos e Contratos".
-// Concentra TODA a administração de contratos (substitui a antiga tela
-// Cadastros > Contratos, que foi retirada do menu): criar, editar e encerrar
-// contratos, vincular/desvincular veículos, valor mensal por veículo, dia de
-// vencimento, datas, observação e situação Locado/Disponível - por veículo
-// (ícone de edição) ou em vários veículos de uma vez (seleção múltipla).
+// Financeiro > Faturamento - seção "Veículos e Contratos" (layout POR VEÍCULO).
+// Concentra a administração das locações (a antiga tela Cadastros > Contratos
+// foi retirada do menu). Pedido do Sérgio: nada de layout por contrato - cada
+// linha é um veículo, editado ali mesmo na tabela (ícone de edição): situação
+// Locado/Disponível, empresa (cliente), dia de vencimento, início e valor.
+// Vários veículos podem ser alterados de uma vez (seleção múltipla) e a
+// seleção pode ir direto para a Nota de Locação por placa.
 //
 // Não há tabelas novas - reaproveita a estrutura existente:
-//  - contratos: cliente_id, data_inicial, data_final, dia_vencimento,
-//    observacao e valor. "valor" é o TOTAL mensal do contrato e é sempre
-//    recalculado como a soma dos veículos ativos nele (é esse valor que o
-//    "Gerar faturamento do mês" usa).
-//  - contratos_veiculos: um vínculo veículo x contrato, com valor mensal
-//    próprio, data_inicio e data_fim. data_fim é EXCLUSIVA ("disponível a
-//    partir de"): o vínculo está ativo enquanto data_fim estiver vazia ou
-//    for maior que hoje. Desvincular, marcar como Disponível ou encerrar o
-//    contrato NUNCA apaga a linha - só preenche data_fim, mantendo o
-//    histórico.
-//  - contratos.data_final segue a regra antiga do sistema: é o último dia do
-//    contrato (vigente enquanto data_final >= hoje). Ao encerrar, os vínculos
-//    recebem data_fim = data_final + 1 dia.
+//  - contratos_veiculos: um vínculo veículo x contrato com valor mensal,
+//    dia_vencimento, data_inicio e data_fim próprios. data_fim é EXCLUSIVA
+//    ("disponível a partir de"): o vínculo está ativo enquanto data_fim
+//    estiver vazia ou for maior que hoje. Marcar como Disponível ou trocar
+//    de empresa NUNCA apaga a linha - só preenche data_fim (histórico).
+//  - contratos: continua agrupando os veículos de uma empresa (é o que o
+//    "Gerar faturamento do mês" usa). contratos.valor = soma dos veículos
+//    ativos, sempre recalculado. Ao escolher uma empresa para um veículo, ele
+//    entra no contrato aberto dessa empresa (ou num novo, criado na hora).
+//  - dia de vencimento exibido = contratos_veiculos.dia_vencimento, ou o do
+//    contrato quando o do veículo estiver vazio.
 
 const VC = {
     veiculos: [],
@@ -26,10 +25,8 @@ const VC = {
     contratos: [],
     vinculos: [],
     selecionados: new Set(),
-    editVeiculos: [],        // ids dos veículos no modal de edição de veículo(s)
-    editContrato: null,      // id do contrato no modal de contrato (null = novo)
-    contratoVeiculos: [],    // [{veiculo_id, valor, vinculo_id}] no modal de contrato
-    encerrarContrato: null,
+    editando: null,          // id do veículo em edição na linha
+    editVeiculos: [],        // ids no modal de edição em conjunto
     salvando: false
 };
 
@@ -61,10 +58,9 @@ function vcEsc(s){
 }
 
 function vcEl(id){ return document.getElementById(id); }
-
 function vcContrato(id){ return VC.contratos.find(c => c.id === Number(id)) || null; }
-
 function vcVeiculo(id){ return VC.veiculos.find(v => v.id === Number(id)) || null; }
+function vcCliente(id){ return VC.clientes.find(c => c.id === Number(id)) || null; }
 
 function vcDescVeiculo(v){
     if(!v) return '';
@@ -72,22 +68,15 @@ function vcDescVeiculo(v){
     return desc ? `${v.placa} - ${desc}` : v.placa;
 }
 
-function vcDescContrato(c){
-    if(!c) return '';
-    return `#${c.id} - ${c.clientes?.nome || '(sem cliente)'}`;
-}
-
 function vcVinculoAtivo(cv, hoje){
     return !cv.data_fim || cv.data_fim > (hoje || vcHoje());
 }
 
-// Contrato aberto = ainda vigente (sem data final, ou data final >= hoje).
 function vcContratoAberto(c, hoje){
     return !!c && (!c.data_final || c.data_final >= (hoje || vcHoje()));
 }
 
-// Vínculo atual do veículo: vínculo ativo num contrato ainda aberto. Se por
-// algum motivo houver mais de um, fica com o do contrato mais recente.
+// Vínculo atual do veículo: ativo e num contrato ainda aberto.
 function vcVinculoAtual(veiculoId){
     const hoje = vcHoje();
     const lista = VC.vinculos
@@ -98,9 +87,20 @@ function vcVinculoAtual(veiculoId){
     return lista[0] || null;
 }
 
-function vcVinculosAtivosDoContrato(contratoId){
+function vcDiaVencimento(atual){
+    if(!atual) return null;
+    return atual.cv.dia_vencimento ?? atual.c.dia_vencimento ?? null;
+}
+
+function vcFmtDia(d){ return d != null ? `Dia ${String(d).padStart(2, '0')}` : ''; }
+
+function vcContratosAbertosDoCliente(clienteId){
+    return VC.contratos.filter(c => c.cliente_id === Number(clienteId) && vcContratoAberto(c));
+}
+
+function vcQtdAtivos(contratoId){
     const hoje = vcHoje();
-    return VC.vinculos.filter(cv => cv.contrato_id === Number(contratoId) && vcVinculoAtivo(cv, hoje));
+    return VC.vinculos.filter(cv => cv.contrato_id === contratoId && vcVinculoAtivo(cv, hoje)).length;
 }
 
 function vcErro(idCaixa, msg){
@@ -123,8 +123,8 @@ async function vcCarregar(){
     const [rv, rc, rk, rl] = await Promise.all([
         supabaseClient.from('veiculos').select('id, placa, fabricante, modelo, status').order('placa'),
         supabaseClient.from('clientes').select('id, nome, cpf_cnpj').order('nome'),
-        supabaseClient.from('contratos').select('id, cliente_id, data_inicial, data_final, dia_vencimento, valor, observacao, clientes(nome, cpf_cnpj)').order('id'),
-        supabaseClient.from('contratos_veiculos').select('id, contrato_id, veiculo_id, valor, data_inicio, data_fim').order('id')
+        supabaseClient.from('contratos').select('id, cliente_id, data_inicial, data_final, dia_vencimento, valor, clientes(nome, cpf_cnpj)').order('id'),
+        supabaseClient.from('contratos_veiculos').select('id, contrato_id, veiculo_id, valor, dia_vencimento, data_inicio, data_fim').order('id')
     ]);
 
     const erro = rv.error || rc.error || rk.error || rl.error;
@@ -140,28 +140,110 @@ async function vcCarregar(){
     VC.contratos = rk.data || [];
     VC.vinculos = rl.data || [];
 
-    // Remove da seleção veículos que não existem mais.
     VC.selecionados.forEach(id => { if(!vcVeiculo(id)) VC.selecionados.delete(id); });
 
     vcRenderizar();
-    vcRenderizarContratos();
+    vcPreencherPlacasNota();
 
 }
 
-// Recarrega esta seção e também os combos de contrato do restante da página
-// (lançamentos de faturamento, gerar faturamento do mês, nota de locação).
+// Recarrega esta seção e os combos de contrato do resto da página
+// (lançamentos, gerar faturamento do mês, nota de locação).
 async function vcRecarregarTudo(){
     await vcCarregar();
     if(typeof carregarContratosDisponiveis === 'function') await carregarContratosDisponiveis();
 }
 
-// ---------------------------------------------------------------- tabela de veículos
+// ---------------------------------------------------------------- tabela
 
-function vcLinhasVeiculos(){
+function vcLinhas(){
     return VC.veiculos.map(v => {
         const atual = vcVinculoAtual(v.id);
         return {v, atual, locado: !!atual};
     });
+}
+
+function vcOpcoesClientes(selecionado){
+    let html = '<option value="">Empresa...</option>';
+    VC.clientes.forEach(c => {
+        html += `<option value="${c.id}" ${Number(selecionado) === c.id ? 'selected' : ''}>${vcEsc(c.nome)}</option>`;
+    });
+    return html;
+}
+
+// Opções de contrato para a empresa escolhida: os contratos abertos dela e
+// "Novo contrato". Com um só contrato aberto, ele já vem selecionado.
+function vcOpcoesContratos(clienteId, selecionado){
+    if(!clienteId) return '<option value="">-</option>';
+    const abertos = vcContratosAbertosDoCliente(clienteId);
+    let escolha = selecionado && abertos.some(c => c.id === Number(selecionado)) ? Number(selecionado) : null;
+    if(!escolha && abertos.length === 1) escolha = abertos[0].id;
+    if(!escolha && abertos.length === 0) escolha = 'novo';
+    let html = abertos.length > 1 && !escolha ? '<option value="">Escolha...</option>' : '';
+    abertos.forEach(c => {
+        html += `<option value="${c.id}" ${escolha === c.id ? 'selected' : ''}>#${c.id} (${vcQtdAtivos(c.id)} veíc.)</option>`;
+    });
+    html += `<option value="novo" ${escolha === 'novo' ? 'selected' : ''}>+ Novo</option>`;
+    return html;
+}
+
+function vcLinhaLeitura({v, atual, locado}){
+    const veiculoDesc = [v.fabricante, v.modelo].filter(Boolean).join(' ') || '-';
+    const situacao = locado
+        ? '<span class="badge bg-success">Locado</span>'
+        : '<span class="badge bg-secondary">Disponível</span>';
+    const c = atual?.c;
+    let valor = '';
+    if(atual){
+        valor = atual.cv.valor != null ? vcMoeda(atual.cv.valor) : '<span class="text-warning small">sem valor</span>';
+    }
+    const marcado = VC.selecionados.has(v.id) ? 'checked' : '';
+    return `
+        <tr>
+            <td class="no-print"><input type="checkbox" class="form-check-input vc-check" data-id="${v.id}" ${marcado} onchange="vcAlternarSelecao(${v.id}, this.checked)" aria-label="Selecionar ${vcEsc(v.placa)}"></td>
+            <td>${vcEsc(v.placa)}</td>
+            <td>${vcEsc(veiculoDesc)}</td>
+            <td>${situacao}</td>
+            <td>${vcEsc(c?.clientes?.nome ?? '')}</td>
+            <td class="text-nowrap">${vcFmtDia(vcDiaVencimento(atual))}</td>
+            <td class="text-nowrap">${vcData(atual?.cv.data_inicio || c?.data_inicial)}</td>
+            <td>${c ? '#' + c.id : ''}</td>
+            <td class="text-nowrap">${valor}</td>
+            <td class="no-print"><button class="btn btn-sm btn-outline-primary" title="Editar ${vcEsc(v.placa)}" onclick="vcEditarLinha(${v.id})"><i class="bi bi-pencil-square"></i></button></td>
+        </tr>`;
+}
+
+function vcLinhaEdicao({v, atual, locado}){
+    const veiculoDesc = [v.fabricante, v.modelo].filter(Boolean).join(' ') || '-';
+    const clienteId = atual?.c.cliente_id ?? '';
+    return `
+        <tr class="table-warning" id="vcLinhaEdicao">
+            <td class="no-print"></td>
+            <td class="fw-semibold">${vcEsc(v.placa)}</td>
+            <td>${vcEsc(veiculoDesc)}</td>
+            <td>
+                <select id="leSituacao" class="form-select form-select-sm" style="min-width:120px" onchange="vcAtualizarLinhaEdicao()">
+                    <option value="locado" ${locado ? 'selected' : ''}>Locado</option>
+                    <option value="disponivel" ${!locado ? 'selected' : ''}>Disponível</option>
+                </select>
+            </td>
+            <td class="le-locado"><select id="leCliente" class="form-select form-select-sm" style="min-width:200px" onchange="vcAtualizarContratosLinha()">${vcOpcoesClientes(clienteId)}</select></td>
+            <td class="le-locado"><input id="leDia" type="number" min="1" max="31" step="1" class="form-control form-control-sm" style="width:80px" placeholder="Dia" value="${vcDiaVencimento(atual) ?? ''}"></td>
+            <td>
+                <input id="leInicio" type="date" class="form-control form-control-sm le-locado" value="${atual?.cv.data_inicio ?? vcHoje()}" title="Início da locação deste veículo">
+                <div class="le-disponivel d-none">
+                    <label class="small text-muted mb-0" for="leDataFim">Disponível a partir de</label>
+                    <input id="leDataFim" type="date" class="form-control form-control-sm" value="${vcHoje()}">
+                </div>
+            </td>
+            <td class="le-locado"><select id="leContrato" class="form-select form-select-sm" style="min-width:110px" title="Contrato da empresa onde o veículo fica">${vcOpcoesContratos(clienteId, atual?.c.id)}</select></td>
+            <td class="le-locado"><input id="leValor" type="number" step="0.01" min="0" class="form-control form-control-sm" style="width:120px" placeholder="Valor" value="${atual?.cv.valor ?? ''}"></td>
+            <td class="no-print text-nowrap">
+                <button class="btn btn-sm btn-success" id="leBtnSalvar" title="Salvar" onclick="vcSalvarLinha()"><i class="bi bi-check-lg"></i></button>
+                <button class="btn btn-sm btn-outline-secondary" title="Cancelar" onclick="vcCancelarLinha()"><i class="bi bi-x-lg"></i></button>
+            </td>
+        </tr>
+        <tr id="vcLinhaEdicaoErro" class="d-none"><td colspan="10"><div id="leErro" class="alert alert-danger py-1 px-2 mb-0 small"></div></td></tr>`;
 }
 
 function vcRenderizar(){
@@ -169,56 +251,26 @@ function vcRenderizar(){
     const filtroPlaca = (vcEl('filtroVeiculoPlaca')?.value || '').trim().toUpperCase();
     const filtroSituacao = vcEl('filtroVeiculoSituacao')?.value || '';
 
-    const todas = vcLinhasVeiculos();
+    const todas = vcLinhas();
     let lista = todas;
 
-    if(filtroPlaca){
-        lista = lista.filter(l => (l.v.placa || '').toUpperCase().includes(filtroPlaca));
-    }
+    if(filtroPlaca) lista = lista.filter(l => (l.v.placa || '').toUpperCase().includes(filtroPlaca));
     if(filtroSituacao === 'locado') lista = lista.filter(l => l.locado);
     if(filtroSituacao === 'disponivel') lista = lista.filter(l => !l.locado);
 
-    let html = '';
+    // A linha em edição continua visível mesmo que um filtro a esconderia.
+    if(VC.editando && !lista.some(l => l.v.id === VC.editando)){
+        const l = todas.find(x => x.v.id === VC.editando);
+        if(l) lista = [l, ...lista]; else VC.editando = null;
+    }
 
-    lista.forEach(({v, atual, locado}) => {
-
-        const veiculoDesc = [v.fabricante, v.modelo].filter(Boolean).join(' ') || '-';
-        const situacao = locado
-            ? '<span class="badge bg-success">Locado</span>'
-            : '<span class="badge bg-secondary">Disponível</span>';
-        const c = atual?.c;
-        const cliente = c?.clientes?.nome ?? '';
-        const diaVenc = c?.dia_vencimento != null ? `Dia ${String(c.dia_vencimento).padStart(2, '0')}` : '';
-        const inicio = vcData(c?.data_inicial);
-        const contrato = c ? `#${c.id}` : '';
-        let valor = '';
-        if(atual){
-            valor = atual.cv.valor != null
-                ? vcMoeda(atual.cv.valor)
-                : '<span class="text-warning small">sem valor</span>';
-        }
-        const marcado = VC.selecionados.has(v.id) ? 'checked' : '';
-
-        html += `
-        <tr>
-            <td class="no-print"><input type="checkbox" class="form-check-input vc-check" data-id="${v.id}" ${marcado} onchange="vcAlternarSelecao(${v.id}, this.checked)" aria-label="Selecionar ${vcEsc(v.placa)}"></td>
-            <td>${vcEsc(v.placa)}</td>
-            <td>${vcEsc(veiculoDesc)}</td>
-            <td>${situacao}</td>
-            <td>${vcEsc(cliente)}</td>
-            <td class="text-nowrap">${diaVenc}</td>
-            <td class="text-nowrap">${inicio}</td>
-            <td>${contrato}</td>
-            <td class="text-nowrap">${valor}</td>
-            <td class="no-print"><button class="btn btn-sm btn-outline-primary" title="Editar ${vcEsc(v.placa)}" onclick="vcAbrirEdicaoVeiculos([${v.id}])"><i class="bi bi-pencil-square"></i></button></td>
-        </tr>`;
-
-    });
+    const html = lista.map(l => l.v.id === VC.editando ? vcLinhaEdicao(l) : vcLinhaLeitura(l)).join('');
 
     vcEl('listaVeiculosFaturamento').innerHTML =
         html || '<tr><td colspan="10" class="text-muted">Nenhum veículo encontrado.</td></tr>';
 
-    // Indicadores (sempre sobre a frota inteira, não só a lista filtrada).
+    if(VC.editando) vcAtualizarLinhaEdicao();
+
     const locados = todas.filter(l => l.locado);
     vcEl('cardTotalVeiculos').textContent = todas.length;
     vcEl('cardVeiculosLocados').textContent = locados.length;
@@ -226,7 +278,6 @@ function vcRenderizar(){
     vcEl('cardValorFaturar').textContent =
         vcMoeda(locados.reduce((s, l) => s + (Number(l.atual.cv.valor) || 0), 0)) || 'R$ 0,00';
 
-    // Checkbox "selecionar todos" reflete os veículos visíveis.
     const chkTodos = vcEl('vcSelecionarTodos');
     if(chkTodos){
         const visiveis = lista.map(l => l.v.id);
@@ -239,9 +290,195 @@ function vcRenderizar(){
 
 }
 
-// Mantém o nome antigo usado pelos filtros e por outras partes da página.
+// Nomes antigos usados por outras partes da página.
 function renderizarVeiculosFaturamento(){ vcRenderizar(); }
 function carregarVeiculosFaturamento(){ return vcCarregar(); }
+
+// ---------------------------------------------------------------- edição na linha
+
+function vcEditarLinha(id){
+    VC.editando = Number(id);
+    vcRenderizar();
+    vcEl('leSituacao')?.focus();
+}
+
+function vcCancelarLinha(){
+    VC.editando = null;
+    vcRenderizar();
+}
+
+function vcAtualizarLinhaEdicao(){
+    const locado = vcEl('leSituacao')?.value === 'locado';
+    document.querySelectorAll('#vcLinhaEdicao .le-locado').forEach(el => el.classList.toggle('invisible', !locado));
+    document.querySelectorAll('#vcLinhaEdicao .le-disponivel').forEach(el => el.classList.toggle('d-none', locado));
+    const inicio = vcEl('leInicio');
+    if(inicio) inicio.classList.toggle('d-none', !locado);
+}
+
+function vcAtualizarContratosLinha(){
+    vcEl('leContrato').innerHTML = vcOpcoesContratos(vcEl('leCliente').value, null);
+}
+
+function vcErroLinha(msg){
+    vcEl('vcLinhaEdicaoErro')?.classList.toggle('d-none', !msg);
+    if(vcEl('leErro')) vcEl('leErro').textContent = msg || '';
+}
+
+function vcLerDia(str){
+    if(str === '' || str === null || str === undefined) return null;
+    const n = Number(str);
+    if(!Number.isInteger(n) || n < 1 || n > 31) throw new Error('Dia de vencimento deve ser um número entre 1 e 31.');
+    return n;
+}
+
+function vcLerValor(str){
+    if(str === '' || str === null || str === undefined) return null;
+    const n = Number(str);
+    if(isNaN(n) || n < 0) throw new Error('Valor mensal inválido.');
+    return Math.round(n * 100) / 100;
+}
+
+async function vcSalvarLinha(){
+
+    if(VC.salvando) return;
+    VC.salvando = true;
+    if(vcEl('leBtnSalvar')) vcEl('leBtnSalvar').disabled = true;
+    vcErroLinha('');
+
+    let ok = false;
+    try {
+        const id = VC.editando;
+        if(vcEl('leSituacao').value === 'disponivel'){
+            await vcAplicar([id], {situacao: 'disponivel', dataFim: vcEl('leDataFim').value || vcHoje()});
+        } else {
+            await vcAplicar([id], {
+                situacao: 'locado',
+                clienteId: vcEl('leCliente').value,
+                contrato: vcEl('leContrato').value,
+                dia: vcLerDia(vcEl('leDia').value),
+                inicio: vcEl('leInicio').value || null,
+                valor: vcLerValor(vcEl('leValor').value)
+            });
+        }
+        ok = true;
+    } catch(e){
+        vcErroLinha(e.message);
+    } finally {
+        VC.salvando = false;
+        if(vcEl('leBtnSalvar')) vcEl('leBtnSalvar').disabled = false;
+    }
+
+    if(ok){
+        VC.editando = null;
+        await vcRecarregarTudo();
+    }
+
+}
+
+// ---------------------------------------------------------------- gravação (linha e em conjunto)
+
+async function vcCriarContrato(clienteId, dataInicial){
+    const {data, error} = await supabaseClient
+        .from('contratos')
+        .insert({cliente_id: Number(clienteId), data_inicial: dataInicial, valor: 0})
+        .select('id')
+        .single();
+    vcLancar(error, 'Erro ao criar contrato');
+    return data.id;
+}
+
+async function vcEncerrarVinculo(vinculoId, dataFim){
+    const {error} = await supabaseClient.from('contratos_veiculos').update({data_fim: dataFim}).eq('id', vinculoId);
+    vcLancar(error, 'Erro ao encerrar vínculo');
+}
+
+// Recalcula contratos.valor = soma dos veículos ativos. Contrato encerrado
+// sem veículos ativos mantém o último total (histórico).
+async function vcRecalcularTotais(ids){
+    const hoje = vcHoje();
+    for(const id of [...new Set(ids.map(Number))]){
+        const [rc, rl] = await Promise.all([
+            supabaseClient.from('contratos').select('id, data_final').eq('id', id).single(),
+            supabaseClient.from('contratos_veiculos').select('valor, data_fim').eq('contrato_id', id)
+        ]);
+        vcLancar(rc.error || rl.error, `Erro ao recalcular o contrato #${id}`);
+        const ativos = (rl.data || []).filter(cv => vcVinculoAtivo(cv, hoje));
+        if(ativos.length === 0 && !vcContratoAberto(rc.data, hoje)) continue;
+        const total = Math.round(ativos.reduce((s, cv) => s + (Number(cv.valor) || 0), 0) * 100) / 100;
+        const {error} = await supabaseClient.from('contratos').update({valor: total}).eq('id', id);
+        vcLancar(error, `Erro ao gravar o total do contrato #${id}`);
+    }
+}
+
+// Aplica a mesma alteração a um ou vários veículos.
+// op.situacao 'disponivel': {dataFim}
+// op.situacao 'locado': {clienteId, contrato: id | 'novo', dia, inicio, valor}
+//   (undefined em dia/inicio/valor = manter o que o veículo já tem)
+async function vcAplicar(ids, op){
+
+    const hoje = vcHoje();
+    const afetados = new Set();
+
+    if(op.situacao === 'disponivel'){
+        for(const id of ids){
+            const atual = vcVinculoAtual(id);
+            if(!atual) continue;
+            if(atual.cv.data_inicio && op.dataFim < atual.cv.data_inicio){
+                throw new Error(`A data informada é anterior ao início da locação de ${vcVeiculo(id).placa} (${vcData(atual.cv.data_inicio)}).`);
+            }
+            await vcEncerrarVinculo(atual.cv.id, op.dataFim);
+            afetados.add(atual.c.id);
+        }
+        await vcRecalcularTotais([...afetados]);
+        return;
+    }
+
+    if(!op.clienteId) throw new Error('Escolha a empresa (cliente).');
+    if(!op.contrato) throw new Error('Esta empresa tem mais de um contrato aberto - escolha em qual o veículo fica.');
+
+    let contratoId;
+    if(op.contrato === 'novo'){
+        contratoId = await vcCriarContrato(op.clienteId, op.inicio || hoje);
+    } else {
+        contratoId = Number(op.contrato);
+        const c = vcContrato(contratoId);
+        if(!c || c.cliente_id !== Number(op.clienteId)) throw new Error('O contrato escolhido não pertence a esta empresa.');
+    }
+
+    for(const id of ids){
+        const atual = vcVinculoAtual(id);
+        if(atual && atual.c.id === contratoId){
+            const patch = {};
+            const valorAtual = atual.cv.valor === null ? null : Number(atual.cv.valor);
+            if(op.valor !== undefined && op.valor !== valorAtual) patch.valor = op.valor;
+            if(op.dia !== undefined && op.dia !== (atual.cv.dia_vencimento ?? null)) patch.dia_vencimento = op.dia;
+            if(op.inicio !== undefined && op.inicio && op.inicio !== atual.cv.data_inicio) patch.data_inicio = op.inicio;
+            if(Object.keys(patch).length){
+                const {error} = await supabaseClient.from('contratos_veiculos').update(patch).eq('id', atual.cv.id);
+                vcLancar(error, `Erro ao alterar ${vcVeiculo(id).placa}`);
+            }
+        } else {
+            if(atual){
+                await vcEncerrarVinculo(atual.cv.id, hoje);
+                afetados.add(atual.c.id);
+            }
+            const {error} = await supabaseClient.from('contratos_veiculos').insert({
+                contrato_id: contratoId,
+                veiculo_id: id,
+                valor: op.valor !== undefined ? op.valor : (atual ? atual.cv.valor : null),
+                dia_vencimento: op.dia !== undefined ? op.dia : vcDiaVencimento(atual),
+                data_inicio: op.inicio || hoje
+            });
+            vcLancar(error, `Erro ao vincular ${vcVeiculo(id).placa}`);
+        }
+    }
+
+    afetados.add(contratoId);
+    await vcRecalcularTotais([...afetados]);
+
+}
+
+// ---------------------------------------------------------------- seleção múltipla
 
 function vcAlternarSelecao(id, marcado){
     if(marcado) VC.selecionados.add(id); else VC.selecionados.delete(id);
@@ -269,612 +506,181 @@ function vcAtualizarBarraSelecao(){
     vcEl('vcQtdSelecionados').textContent = n === 1 ? '1 veículo selecionado' : `${n} veículos selecionados`;
 }
 
-function vcEditarSelecionados(situacao){
-    if(VC.selecionados.size === 0) return;
-    vcAbrirEdicaoVeiculos([...VC.selecionados], situacao);
-}
+function vcAbrirEdicaoConjunto(situacao){
 
-// ---------------------------------------------------------------- modal: editar veículo(s)
-
-function vcOpcoesClientes(selecionado){
-    let html = '<option value="">Selecione o cliente...</option>';
-    VC.clientes.forEach(c => {
-        const rotulo = c.cpf_cnpj ? `${c.nome} - ${c.cpf_cnpj}` : c.nome;
-        html += `<option value="${c.id}" ${Number(selecionado) === c.id ? 'selected' : ''}>${vcEsc(rotulo)}</option>`;
-    });
-    return html;
-}
-
-function vcAbrirEdicaoVeiculos(ids, situacaoForcada){
-
-    VC.editVeiculos = ids.map(Number).filter(id => vcVeiculo(id));
+    VC.editVeiculos = [...VC.selecionados].filter(id => vcVeiculo(id));
     if(VC.editVeiculos.length === 0) return;
-
     vcErro('mvErro', '');
 
-    const veiculos = VC.editVeiculos.map(vcVeiculo);
     const atuais = VC.editVeiculos.map(vcVinculoAtual);
-    const unico = VC.editVeiculos.length === 1;
 
-    vcEl('mvTitulo').textContent = unico
-        ? `Editar veículo ${veiculos[0].placa}`
-        : `Editar ${veiculos.length} veículos selecionados`;
-
-    vcEl('mvLista').innerHTML = veiculos
-        .map((v, i) => `<span class="badge ${atuais[i] ? 'bg-success' : 'bg-secondary'} me-1 mb-1">${vcEsc(vcDescVeiculo(v))}${atuais[i] ? ' · #' + atuais[i].c.id : ''}</span>`)
+    vcEl('mvTitulo').textContent = `Editar ${VC.editVeiculos.length} veículo(s) selecionado(s)`;
+    vcEl('mvLista').innerHTML = VC.editVeiculos
+        .map((id, i) => `<span class="badge ${atuais[i] ? 'bg-success' : 'bg-secondary'} me-1 mb-1">${vcEsc(vcDescVeiculo(vcVeiculo(id)))}${atuais[i] ? ' · ' + vcEsc(atuais[i].c.clientes?.nome ?? '') : ''}</span>`)
         .join('');
 
-    // Situação inicial: a forçada (botão "Marcar como Disponível"), senão a
-    // atual quando todos estão iguais, senão Locado.
-    const todosLocados = atuais.every(Boolean);
     const todosDisponiveis = atuais.every(a => !a);
-    const situacao = situacaoForcada || (todosDisponiveis ? 'disponivel' : 'locado');
-    vcEl('mvSituacaoLocado').checked = situacao === 'locado';
-    vcEl('mvSituacaoDisponivel').checked = situacao === 'disponivel';
+    const sit = situacao || (todosDisponiveis ? 'locado' : 'locado');
+    vcEl('mvSituacao').value = sit;
 
+    const clientes = [...new Set(atuais.filter(Boolean).map(a => a.c.cliente_id))];
+    const clientePadrao = clientes.length === 1 && atuais.every(Boolean) ? clientes[0] : '';
+    vcEl('mvCliente').innerHTML = vcOpcoesClientes(clientePadrao);
+    const contratos = [...new Set(atuais.filter(Boolean).map(a => a.c.id))];
+    vcEl('mvContrato').innerHTML = vcOpcoesContratos(clientePadrao, contratos.length === 1 ? contratos[0] : null);
+    vcEl('mvDia').value = '';
+    vcEl('mvInicio').value = '';
+    vcEl('mvValor').value = '';
     vcEl('mvDataFim').value = vcHoje();
 
-    // Contrato pré-selecionado: o atual, se todos os veículos estão no mesmo.
-    const contratosAtuais = [...new Set(atuais.filter(Boolean).map(a => a.c.id))];
-    const contratoPadrao = (todosLocados && contratosAtuais.length === 1) ? contratosAtuais[0] : '';
-
-    let opcoes = '<option value="">Selecione o contrato...</option><option value="novo">+ Novo contrato</option>';
-    VC.contratos.filter(c => vcContratoAberto(c)).forEach(c => {
-        const qtd = vcVinculosAtivosDoContrato(c.id).length;
-        opcoes += `<option value="${c.id}">${vcEsc(vcDescContrato(c))} (${qtd} veíc.)</option>`;
-    });
-    vcEl('mvContrato').innerHTML = opcoes;
-    vcEl('mvContrato').value = contratoPadrao ? String(contratoPadrao) : '';
-
-    // Valor: no modo individual vem preenchido; em lote, vazio = manter.
-    if(unico){
-        vcEl('mvValor').value = atuais[0]?.cv.valor ?? '';
-        vcEl('mvValor').placeholder = 'Valor mensal deste veículo';
-        vcEl('mvValorAjuda').textContent = 'Valor mensal cobrado por este veículo. O total do contrato é recalculado automaticamente.';
-    } else {
-        vcEl('mvValor').value = '';
-        vcEl('mvValor').placeholder = 'Deixe vazio para manter o valor de cada veículo';
-        vcEl('mvValorAjuda').textContent = 'Se preenchido, aplica o mesmo valor mensal a todos os veículos selecionados. O total de cada contrato é recalculado automaticamente.';
-    }
-
-    vcPreencherDadosContratoNoModal();
-    vcRenderizarHistoricoVeiculo();
-    vcAtualizarBlocosSituacao();
-
+    vcAtualizarModalConjunto();
     vcModal('modalVeiculos').show();
 
 }
 
-function vcAtualizarBlocosSituacao(){
-    const locado = vcEl('mvSituacaoLocado').checked;
+function vcAtualizarModalConjunto(){
+    const locado = vcEl('mvSituacao').value === 'locado';
     vcEl('mvBlocoLocado').classList.toggle('d-none', !locado);
     vcEl('mvBlocoDisponivel').classList.toggle('d-none', locado);
-    const comVinculo = VC.editVeiculos.filter(id => vcVinculoAtual(id)).length;
-    vcEl('mvResumoDisponivel').textContent = comVinculo === 0
-        ? 'Nenhum dos veículos selecionados está em contrato no momento.'
-        : `${comVinculo} vínculo(s) ativo(s) será(ão) encerrado(s). O histórico do contrato é mantido e o total do contrato é recalculado.`;
 }
 
-// Preenche "Dados do contrato" a partir do contrato escolhido no combo.
-function vcPreencherDadosContratoNoModal(){
-
-    const valor = vcEl('mvContrato').value;
-    const bloco = vcEl('mvBlocoContratoDados');
-    bloco.classList.toggle('d-none', !valor);
-    if(!valor) return;
-
-    if(valor === 'novo'){
-        vcEl('mvCliente').innerHTML = vcOpcoesClientes('');
-        vcEl('mvDataInicial').value = vcHoje();
-        vcEl('mvDataFinal').value = '';
-        vcEl('mvDiaVenc').value = '';
-        vcEl('mvObs').value = '';
-        vcEl('mvAvisoContrato').textContent = 'Um novo contrato será criado com os veículos selecionados.';
-        return;
-    }
-
-    const c = vcContrato(valor);
-    vcEl('mvCliente').innerHTML = vcOpcoesClientes(c?.cliente_id);
-    vcEl('mvDataInicial').value = c?.data_inicial ?? '';
-    vcEl('mvDataFinal').value = c?.data_final ?? '';
-    vcEl('mvDiaVenc').value = c?.dia_vencimento ?? '';
-    vcEl('mvObs').value = c?.observacao ?? '';
-    const qtd = vcVinculosAtivosDoContrato(valor).length;
-    vcEl('mvAvisoContrato').textContent =
-        `Atenção: estes dados pertencem ao contrato #${c.id} e valem para todos os ${qtd} veículo(s) dele.`;
-
+function vcAtualizarContratosModal(){
+    vcEl('mvContrato').innerHTML = vcOpcoesContratos(vcEl('mvCliente').value, null);
 }
 
-function vcRenderizarHistoricoVeiculo(){
-    const caixa = vcEl('mvHistorico');
-    if(VC.editVeiculos.length !== 1){
-        caixa.innerHTML = '';
-        caixa.classList.add('d-none');
-        return;
-    }
-    const id = VC.editVeiculos[0];
-    const hoje = vcHoje();
-    const historico = VC.vinculos
-        .filter(cv => cv.veiculo_id === id)
-        .sort((a, b) => (b.data_inicio || '').localeCompare(a.data_inicio || '') || b.id - a.id);
-    if(historico.length === 0){
-        caixa.innerHTML = '<div class="small text-muted">Este veículo ainda não teve nenhum contrato.</div>';
-    } else {
-        caixa.innerHTML = '<div class="small fw-semibold mb-1">Histórico de contratos deste veículo</div><ul class="small mb-0 ps-3">' +
-            historico.map(cv => {
-                const c = vcContrato(cv.contrato_id);
-                const ativo = vcVinculoAtivo(cv, hoje) && vcContratoAberto(c, hoje);
-                const periodo = `${vcData(cv.data_inicio) || '?'} até ${cv.data_fim ? vcData(vcSomarDias(cv.data_fim, -1)) : 'hoje'}`;
-                return `<li>${vcEsc(vcDescContrato(c))} - ${periodo} - ${vcMoeda(cv.valor) || 'sem valor'}${ativo ? ' <span class="badge bg-success">atual</span>' : ''}</li>`;
-            }).join('') + '</ul>';
-    }
-    caixa.classList.remove('d-none');
-}
-
-function vcLerDadosContrato(prefixo){
-    const clienteId = vcEl(prefixo + 'Cliente').value;
-    const dataInicial = vcEl(prefixo + 'DataInicial').value || null;
-    const dataFinal = vcEl(prefixo + 'DataFinal').value || null;
-    const diaStr = vcEl(prefixo + 'DiaVenc').value;
-    const obs = vcEl(prefixo + 'Obs').value.trim();
-
-    if(!clienteId) throw new Error('Selecione o cliente (empresa responsável pela locação).');
-    const dia = diaStr === '' ? null : Number(diaStr);
-    if(dia !== null && (!Number.isInteger(dia) || dia < 1 || dia > 31)) throw new Error('Dia de vencimento deve ser um número entre 1 e 31.');
-    if(dataInicial && dataFinal && dataFinal < dataInicial) throw new Error('A data final não pode ser anterior à data inicial.');
-
-    return {
-        cliente_id: Number(clienteId),
-        data_inicial: dataInicial,
-        data_final: dataFinal,
-        dia_vencimento: dia,
-        observacao: obs || null
-    };
-}
-
-function vcLerValor(idCampo){
-    const str = vcEl(idCampo).value;
-    if(str === '' || str === null) return undefined;
-    const n = Number(str);
-    if(isNaN(n) || n < 0) throw new Error('Valor mensal inválido.');
-    return Math.round(n * 100) / 100;
-}
-
-async function vcCriarContrato(dados){
-    const {data, error} = await supabaseClient
-        .from('contratos')
-        .insert({...dados, valor: 0})
-        .select('id')
-        .single();
-    vcLancar(error, 'Erro ao criar contrato');
-    return data.id;
-}
-
-async function vcAtualizarContrato(id, dados){
-    const {error} = await supabaseClient.from('contratos').update(dados).eq('id', id);
-    vcLancar(error, `Erro ao atualizar contrato #${id}`);
-    // Se o contrato ganhou uma data final, os vínculos ativos acompanham
-    // (terminam no dia seguinte ao último dia do contrato).
-    if(dados.data_final) await vcLimitarVinculosAoFimDoContrato(id, dados.data_final);
-}
-
-async function vcLimitarVinculosAoFimDoContrato(contratoId, dataFinal){
-    const fimVinculo = vcSomarDias(dataFinal, 1);
-    let r = await supabaseClient.from('contratos_veiculos')
-        .update({data_fim: fimVinculo}).eq('contrato_id', contratoId).is('data_fim', null);
-    vcLancar(r.error, 'Erro ao ajustar vínculos do contrato');
-    r = await supabaseClient.from('contratos_veiculos')
-        .update({data_fim: fimVinculo}).eq('contrato_id', contratoId).gt('data_fim', fimVinculo);
-    vcLancar(r.error, 'Erro ao ajustar vínculos do contrato');
-}
-
-async function vcEncerrarVinculo(vinculoId, dataFim){
-    const {error} = await supabaseClient.from('contratos_veiculos').update({data_fim: dataFim}).eq('id', vinculoId);
-    vcLancar(error, 'Erro ao encerrar vínculo');
-}
-
-async function vcCriarVinculo(contratoId, veiculoId, valor, dataInicio){
-    const {error} = await supabaseClient.from('contratos_veiculos').insert({
-        contrato_id: contratoId,
-        veiculo_id: veiculoId,
-        valor: valor ?? null,
-        data_inicio: dataInicio
-    });
-    vcLancar(error, 'Erro ao vincular veículo');
-}
-
-// Recalcula contratos.valor = soma dos valores dos veículos ativos. Contrato
-// já encerrado e sem veículos ativos mantém o último total (histórico).
-async function vcRecalcularTotais(ids){
-    const hoje = vcHoje();
-    for(const id of [...new Set(ids.map(Number))]){
-        const [rc, rl] = await Promise.all([
-            supabaseClient.from('contratos').select('id, data_final').eq('id', id).single(),
-            supabaseClient.from('contratos_veiculos').select('valor, data_fim').eq('contrato_id', id)
-        ]);
-        vcLancar(rc.error || rl.error, `Erro ao recalcular o contrato #${id}`);
-        const ativos = (rl.data || []).filter(cv => vcVinculoAtivo(cv, hoje));
-        if(ativos.length === 0 && !vcContratoAberto(rc.data, hoje)) continue;
-        const total = Math.round(ativos.reduce((s, cv) => s + (Number(cv.valor) || 0), 0) * 100) / 100;
-        const {error} = await supabaseClient.from('contratos').update({valor: total}).eq('id', id);
-        vcLancar(error, `Erro ao gravar o total do contrato #${id}`);
-    }
-}
-
-// Revalida no banco (cobre duas abas editando ao mesmo tempo) que nenhum dos
-// veículos está ativo em outro contrato aberto.
-async function vcVeiculosPresosEmOutroContrato(veiculoIds, contratoPermitido){
-    if(veiculoIds.length === 0) return [];
-    const hoje = vcHoje();
-    const {data, error} = await supabaseClient
-        .from('contratos_veiculos')
-        .select('veiculo_id, contrato_id, data_fim, contratos(data_final)')
-        .in('veiculo_id', veiculoIds);
-    vcLancar(error, 'Erro ao validar veículos');
-    return (data || []).filter(cv =>
-        cv.contrato_id !== contratoPermitido &&
-        vcVinculoAtivo(cv, hoje) &&
-        (!cv.contratos?.data_final || cv.contratos.data_final >= hoje)
-    );
-}
-
-async function vcSalvarVeiculos(){
+async function vcSalvarConjunto(){
 
     if(VC.salvando) return;
     VC.salvando = true;
     vcEl('mvBtnSalvar').disabled = true;
     vcErro('mvErro', '');
 
-    const hoje = vcHoje();
-    const afetados = new Set();
-
+    let ok = false;
     try {
-
-        if(vcEl('mvSituacaoDisponivel').checked){
-
-            const dataFim = vcEl('mvDataFim').value || hoje;
-            for(const id of VC.editVeiculos){
-                const atual = vcVinculoAtual(id);
-                if(!atual) continue;
-                if(atual.cv.data_inicio && dataFim < atual.cv.data_inicio){
-                    throw new Error(`A data informada é anterior ao início do vínculo de ${vcVeiculo(id).placa} (${vcData(atual.cv.data_inicio)}).`);
-                }
-                await vcEncerrarVinculo(atual.cv.id, dataFim);
-                afetados.add(atual.c.id);
-            }
-
+        if(vcEl('mvSituacao').value === 'disponivel'){
+            await vcAplicar(VC.editVeiculos, {situacao: 'disponivel', dataFim: vcEl('mvDataFim').value || vcHoje()});
         } else {
-
-            const escolha = vcEl('mvContrato').value;
-            if(!escolha) throw new Error('Selecione o contrato (ou "+ Novo contrato").');
-
-            const dados = vcLerDadosContrato('mv');
-            const valorNovo = vcLerValor('mvValor');
-
-            let contratoId;
-            let contratoNovo = false;
-
-            if(escolha === 'novo'){
-                contratoId = await vcCriarContrato(dados);
-                contratoNovo = true;
-            } else {
-                contratoId = Number(escolha);
-                const c = vcContrato(contratoId);
-                const mudou = ['cliente_id', 'data_inicial', 'data_final', 'dia_vencimento', 'observacao']
-                    .some(k => (c?.[k] ?? null) !== (dados[k] ?? null));
-                if(mudou) await vcAtualizarContrato(contratoId, dados);
-            }
-
-            const inicioVinculo = contratoNovo
-                ? (dados.data_inicial || hoje)
-                : ((dados.data_inicial && dados.data_inicial > hoje) ? dados.data_inicial : hoje);
-
-            for(const id of VC.editVeiculos){
-                const atual = vcVinculoAtual(id);
-                if(atual && atual.c.id === contratoId){
-                    const valorAtual = atual.cv.valor === null ? null : Number(atual.cv.valor);
-                    if(valorNovo !== undefined && valorAtual !== valorNovo){
-                        const {error} = await supabaseClient.from('contratos_veiculos').update({valor: valorNovo}).eq('id', atual.cv.id);
-                        vcLancar(error, 'Erro ao alterar valor do veículo');
-                    }
-                } else {
-                    if(atual){
-                        await vcEncerrarVinculo(atual.cv.id, hoje);
-                        afetados.add(atual.c.id);
-                    }
-                    const valor = valorNovo !== undefined ? valorNovo : (atual ? atual.cv.valor : null);
-                    await vcCriarVinculo(contratoId, id, valor, inicioVinculo);
-                }
-            }
-
-            if(dados.data_final) await vcLimitarVinculosAoFimDoContrato(contratoId, dados.data_final);
-            afetados.add(contratoId);
-
+            const diaStr = vcEl('mvDia').value;
+            const valorStr = vcEl('mvValor').value;
+            await vcAplicar(VC.editVeiculos, {
+                situacao: 'locado',
+                clienteId: vcEl('mvCliente').value,
+                contrato: vcEl('mvContrato').value,
+                dia: diaStr === '' ? undefined : vcLerDia(diaStr),
+                inicio: vcEl('mvInicio').value || undefined,
+                valor: valorStr === '' ? undefined : vcLerValor(valorStr)
+            });
         }
-
-        await vcRecalcularTotais([...afetados]);
-        vcModal('modalVeiculos').hide();
-        VC.selecionados.clear();
-
+        ok = true;
     } catch(e){
         vcErro('mvErro', e.message);
     } finally {
         VC.salvando = false;
         vcEl('mvBtnSalvar').disabled = false;
-        await vcRecarregarTudo();
-        if(VC.editVeiculos.length === 1) vcRenderizarHistoricoVeiculo();
     }
 
-}
-
-// ---------------------------------------------------------------- painel e modal de contratos
-
-function vcAlternarPainelContratos(){
-    vcEl('vcPainelContratos').classList.toggle('d-none');
-}
-
-function vcRenderizarContratos(){
-
-    const corpo = vcEl('vcListaContratos');
-    if(!corpo) return;
-
-    const hoje = vcHoje();
-    const mostrarEncerrados = vcEl('vcMostrarEncerrados')?.checked;
-
-    const abertos = VC.contratos.filter(c => vcContratoAberto(c, hoje));
-    vcEl('vcQtdContratos').textContent = abertos.length;
-
-    const lista = VC.contratos
-        .filter(c => mostrarEncerrados || vcContratoAberto(c, hoje))
-        .sort((a, b) => Number(vcContratoAberto(b, hoje)) - Number(vcContratoAberto(a, hoje)) || a.id - b.id);
-
-    let html = '';
-
-    lista.forEach(c => {
-        const aberto = vcContratoAberto(c, hoje);
-        const ativos = vcVinculosAtivosDoContrato(c.id).filter(() => aberto);
-        const placas = ativos.map(cv => vcVeiculo(cv.veiculo_id)?.placa).filter(Boolean).join(', ');
-        const situacao = !aberto
-            ? `<span class="badge bg-secondary">Encerrado em ${vcData(c.data_final)}</span>`
-            : (c.data_final
-                ? `<span class="badge bg-warning text-dark">Vigente até ${vcData(c.data_final)}</span>`
-                : '<span class="badge bg-success">Vigente</span>');
-        html += `
-        <tr>
-            <td>${c.id}</td>
-            <td>${vcEsc(c.clientes?.nome ?? '')}</td>
-            <td class="text-nowrap">${vcData(c.data_inicial)}</td>
-            <td class="text-nowrap">${vcData(c.data_final)}</td>
-            <td class="text-nowrap">${c.dia_vencimento != null ? 'Dia ' + String(c.dia_vencimento).padStart(2, '0') : ''}</td>
-            <td><span class="fw-semibold">${ativos.length}</span>${placas ? `<div class="small text-muted">${vcEsc(placas)}</div>` : ''}</td>
-            <td class="text-nowrap">${vcMoeda(c.valor)}</td>
-            <td>${situacao}</td>
-            <td class="small">${vcEsc(c.observacao ?? '')}</td>
-            <td class="no-print">
-                <div class="d-flex gap-1">
-                    <button class="btn btn-sm btn-outline-primary" title="Editar contrato" onclick="vcAbrirContrato(${c.id})"><i class="bi bi-pencil-square"></i></button>
-                    ${aberto ? `<button class="btn btn-sm btn-outline-danger" title="Encerrar contrato" onclick="vcAbrirEncerrar(${c.id})"><i class="bi bi-x-octagon"></i></button>` : ''}
-                </div>
-            </td>
-        </tr>`;
-    });
-
-    corpo.innerHTML = html || '<tr><td colspan="10" class="text-muted">Nenhum contrato.</td></tr>';
-
-}
-
-function vcAbrirContrato(id){
-
-    VC.editContrato = id ? Number(id) : null;
-    vcErro('mcErro', '');
-
-    const c = VC.editContrato ? vcContrato(VC.editContrato) : null;
-
-    vcEl('mcTitulo').textContent = c ? `Editar contrato #${c.id}` : 'Novo contrato';
-    vcEl('mcCliente').innerHTML = vcOpcoesClientes(c?.cliente_id);
-    vcEl('mcDataInicial').value = c ? (c.data_inicial ?? '') : vcHoje();
-    vcEl('mcDataFinal').value = c?.data_final ?? '';
-    vcEl('mcDiaVenc').value = c?.dia_vencimento ?? '';
-    vcEl('mcObs').value = c?.observacao ?? '';
-
-    VC.contratoVeiculos = c && vcContratoAberto(c)
-        ? vcVinculosAtivosDoContrato(c.id).map(cv => ({veiculo_id: cv.veiculo_id, valor: cv.valor, vinculo_id: cv.id}))
-        : [];
-
-    // Contrato novo a partir da seleção: já traz os veículos selecionados que
-    // estão disponíveis.
-    if(!c && VC.selecionados.size > 0){
-        [...VC.selecionados].forEach(vid => {
-            if(!vcVinculoAtual(vid)) VC.contratoVeiculos.push({veiculo_id: vid, valor: null, vinculo_id: null});
-        });
-    }
-
-    vcEl('mcBlocoVeiculos').classList.toggle('d-none', !!c && !vcContratoAberto(c));
-
-    vcRenderizarVeiculosDoContrato();
-    vcModal('modalContrato').show();
-
-}
-
-function vcRenderizarVeiculosDoContrato(){
-
-    const naLista = new Set(VC.contratoVeiculos.map(x => x.veiculo_id));
-
-    let opcoes = '<option value="">Selecione um veículo...</option>';
-    VC.veiculos.forEach(v => {
-        if(naLista.has(v.id)) return;
-        const atual = vcVinculoAtual(v.id);
-        const preso = atual && atual.c.id !== VC.editContrato;
-        opcoes += `<option value="${v.id}" ${preso ? 'disabled' : ''}>${vcEsc(vcDescVeiculo(v))}${preso ? ` (no contrato #${atual.c.id})` : ''}</option>`;
-    });
-    vcEl('mcVeiculoSelect').innerHTML = opcoes;
-
-    if(VC.contratoVeiculos.length === 0){
-        vcEl('mcLista').innerHTML = '<div class="text-muted small p-2">Nenhum veículo neste contrato.</div>';
-    } else {
-        vcEl('mcLista').innerHTML = VC.contratoVeiculos.map((item, i) => {
-            const v = vcVeiculo(item.veiculo_id);
-            return `
-            <div class="d-flex align-items-center gap-2 border-bottom py-1 px-2">
-                <span class="flex-grow-1">${vcEsc(vcDescVeiculo(v))}</span>
-                <input type="number" step="0.01" min="0" class="form-control form-control-sm" style="max-width:150px"
-                    placeholder="Valor mensal" value="${item.valor ?? ''}" oninput="vcAlterarValorNoContrato(${i}, this.value)">
-                <button type="button" class="btn btn-sm btn-outline-danger" title="Retirar do contrato" onclick="vcRetirarDoContrato(${i})"><i class="bi bi-x-lg"></i></button>
-            </div>`;
-        }).join('');
-    }
-
-    vcAtualizarTotalContratoModal();
-
-}
-
-function vcAtualizarTotalContratoModal(){
-    const total = VC.contratoVeiculos.reduce((s, x) => s + (Number(x.valor) || 0), 0);
-    const semValor = VC.contratoVeiculos.filter(x => x.valor === null || x.valor === '' || x.valor === undefined).length;
-    vcEl('mcTotal').innerHTML = `Total mensal do contrato: <strong>${vcMoeda(total) || 'R$ 0,00'}</strong> · ${VC.contratoVeiculos.length} veículo(s)` +
-        (semValor ? ` · <span class="text-warning">${semValor} sem valor</span>` : '');
-}
-
-function vcAdicionarAoContrato(){
-    const id = Number(vcEl('mcVeiculoSelect').value);
-    if(!id) return;
-    const ultimoValor = [...VC.contratoVeiculos].reverse().find(x => x.valor !== null && x.valor !== '')?.valor ?? null;
-    VC.contratoVeiculos.push({veiculo_id: id, valor: ultimoValor, vinculo_id: null});
-    vcRenderizarVeiculosDoContrato();
-}
-
-function vcRetirarDoContrato(indice){
-    VC.contratoVeiculos.splice(indice, 1);
-    vcRenderizarVeiculosDoContrato();
-}
-
-function vcAlterarValorNoContrato(indice, valor){
-    VC.contratoVeiculos[indice].valor = valor === '' ? null : Number(valor);
-    vcAtualizarTotalContratoModal();
-}
-
-async function vcSalvarContrato(){
-
-    if(VC.salvando) return;
-    VC.salvando = true;
-    vcEl('mcBtnSalvar').disabled = true;
-    vcErro('mcErro', '');
-
-    const hoje = vcHoje();
-
-    try {
-
-        const dados = vcLerDadosContrato('mc');
-        for(const item of VC.contratoVeiculos){
-            if(item.valor !== null && item.valor !== undefined && (isNaN(Number(item.valor)) || Number(item.valor) < 0)){
-                throw new Error(`Valor inválido para ${vcVeiculo(item.veiculo_id)?.placa}.`);
-            }
-        }
-
-        const novos = VC.contratoVeiculos.filter(x => !x.vinculo_id).map(x => x.veiculo_id);
-        const presos = await vcVeiculosPresosEmOutroContrato(novos, VC.editContrato);
-        if(presos.length > 0){
-            const placas = [...new Set(presos.map(p => vcVeiculo(p.veiculo_id)?.placa))].join(', ');
-            throw new Error(`Não é possível salvar: ${placas} já está(ão) em outro contrato ativo. Retire-o(s) de lá primeiro (ou use o ícone de edição do veículo para trocar de contrato).`);
-        }
-
-        let contratoId = VC.editContrato;
-        const contratoNovo = !contratoId;
-        const contratoAtual = contratoId ? vcContrato(contratoId) : null;
-
-        if(contratoNovo){
-            contratoId = await vcCriarContrato(dados);
-            VC.editContrato = contratoId;
-        } else {
-            const {error} = await supabaseClient.from('contratos').update(dados).eq('id', contratoId);
-            vcLancar(error, `Erro ao atualizar contrato #${contratoId}`);
-        }
-
-        if(contratoNovo || vcContratoAberto(contratoAtual, hoje)){
-
-            const ativos = contratoNovo ? [] : vcVinculosAtivosDoContrato(contratoId);
-            const mantidos = new Set(VC.contratoVeiculos.filter(x => x.vinculo_id).map(x => x.vinculo_id));
-
-            // Retirados: encerra o vínculo (sem apagar).
-            for(const cv of ativos){
-                if(!mantidos.has(cv.id)) await vcEncerrarVinculo(cv.id, hoje);
-            }
-
-            const inicioVinculo = contratoNovo
-                ? (dados.data_inicial || hoje)
-                : ((dados.data_inicial && dados.data_inicial > hoje) ? dados.data_inicial : hoje);
-
-            for(const item of VC.contratoVeiculos){
-                const valor = item.valor === '' || item.valor === undefined ? null : item.valor;
-                if(item.vinculo_id){
-                    const original = ativos.find(cv => cv.id === item.vinculo_id);
-                    if(original && (original.valor === null ? null : Number(original.valor)) !== (valor === null ? null : Number(valor))){
-                        const {error} = await supabaseClient.from('contratos_veiculos').update({valor}).eq('id', item.vinculo_id);
-                        vcLancar(error, 'Erro ao alterar valor do veículo');
-                    }
-                } else {
-                    await vcCriarVinculo(contratoId, item.veiculo_id, valor, inicioVinculo);
-                }
-            }
-
-        }
-
-        if(dados.data_final) await vcLimitarVinculosAoFimDoContrato(contratoId, dados.data_final);
-
-        await vcRecalcularTotais([contratoId]);
-        vcModal('modalContrato').hide();
+    if(ok){
+        vcModal('modalVeiculos').hide();
         VC.selecionados.clear();
-
-    } catch(e){
-        vcErro('mcErro', e.message);
-    } finally {
-        VC.salvando = false;
-        vcEl('mcBtnSalvar').disabled = false;
-        await vcRecarregarTudo();
     }
+    await vcRecarregarTudo();
 
 }
 
-// ---------------------------------------------------------------- encerrar contrato
+// ---------------------------------------------------------------- nota de locação por placa
 
-function vcAbrirEncerrar(id){
-    const c = vcContrato(id);
-    if(!c) return;
-    VC.encerrarContrato = c.id;
-    vcErro('meErro', '');
-    const qtd = vcVinculosAtivosDoContrato(c.id).length;
-    vcEl('meResumo').textContent =
-        `Contrato ${vcDescContrato(c)} - ${qtd} veículo(s) ativo(s), total ${vcMoeda(c.valor) || 'R$ 0,00'}/mês. ` +
-        'Os veículos ficarão Disponíveis a partir do dia seguinte. Nada é apagado: o contrato, os veículos, os valores e os lançamentos de faturamento continuam no histórico.';
-    vcEl('meData').value = vcHoje();
-    vcModal('modalEncerrar').show();
+let vcPlacasNota = []; // ids dos veículos escolhidos para a nota
+
+function vcPreencherPlacasNota(){
+    const sel = vcEl('notaPlacaSelect');
+    if(!sel) return;
+    let html = '<option value="">Selecione a placa...</option>';
+    vcLinhas().filter(l => l.locado && !vcPlacasNota.includes(l.v.id)).forEach(l => {
+        html += `<option value="${l.v.id}">${vcEsc(l.v.placa)} - ${vcEsc(l.atual.c.clientes?.nome ?? '')}</option>`;
+    });
+    sel.innerHTML = html;
+    vcRenderizarPlacasNota();
 }
 
-async function vcConfirmarEncerrar(){
+function vcRenderizarPlacasNota(){
+    const caixa = vcEl('notaPlacasLista');
+    if(!caixa) return;
+    vcPlacasNota = vcPlacasNota.filter(id => vcVeiculo(id));
+    caixa.innerHTML = vcPlacasNota.length === 0
+        ? '<span class="small text-muted">Nenhuma placa escolhida.</span>'
+        : vcPlacasNota.map(id => `<span class="badge bg-primary me-1 mb-1">${vcEsc(vcVeiculo(id).placa)} <a href="#" class="text-white ms-1" onclick="vcRemoverPlacaNota(${id}); return false;" title="Retirar">&times;</a></span>`).join('');
+}
 
-    if(VC.salvando) return;
-    VC.salvando = true;
-    vcEl('meBtnConfirmar').disabled = true;
-    vcErro('meErro', '');
+function vcAdicionarPlacaNota(){
+    const id = Number(vcEl('notaPlacaSelect').value);
+    if(!id) return;
+    vcPlacasNota.push(id);
+    vcPreencherPlacasNota();
+    vcSugerirVencimentoNota();
+    if(typeof atualizarNumeroNotaAuto === 'function') atualizarNumeroNotaAuto();
+}
 
-    try {
-        const c = vcContrato(VC.encerrarContrato);
-        const data = vcEl('meData').value;
-        if(!data) throw new Error('Informe o último dia do contrato.');
-        if(c.data_inicial && data < c.data_inicial) throw new Error('O último dia não pode ser anterior ao início do contrato.');
-        const {error} = await supabaseClient.from('contratos').update({data_final: data}).eq('id', c.id);
-        vcLancar(error, 'Erro ao encerrar contrato');
-        await vcLimitarVinculosAoFimDoContrato(c.id, data);
-        // O total (contratos.valor) é mantido como registro histórico.
-        vcModal('modalEncerrar').hide();
-    } catch(e){
-        vcErro('meErro', e.message);
-    } finally {
-        VC.salvando = false;
-        vcEl('meBtnConfirmar').disabled = false;
-        await vcRecarregarTudo();
+function vcRemoverPlacaNota(id){
+    vcPlacasNota = vcPlacasNota.filter(x => x !== id);
+    vcPreencherPlacasNota();
+}
+
+// Leva os veículos selecionados na tabela para a nota (modo por placa).
+function vcNotaDosSelecionados(){
+    vcPlacasNota = [...VC.selecionados].filter(id => vcVinculoAtual(id));
+    const semContrato = VC.selecionados.size - vcPlacasNota.length;
+    if(vcEl('notaModoPlacas')) vcEl('notaModoPlacas').checked = true;
+    vcAlternarModoNota();
+    vcPreencherPlacasNota();
+    vcSugerirVencimentoNota();
+    if(typeof atualizarNumeroNotaAuto === 'function') atualizarNumeroNotaAuto();
+    vcEl('notaCard')?.scrollIntoView({behavior: 'smooth', block: 'start'});
+    if(semContrato > 0) alert(`${semContrato} veículo(s) Disponível(is) não entram na nota.`);
+}
+
+function vcAlternarModoNota(){
+    const porPlaca = vcEl('notaModoPlacas')?.checked;
+    vcEl('notaBlocoContrato')?.classList.toggle('d-none', !!porPlaca);
+    vcEl('notaBlocoPlacas')?.classList.toggle('d-none', !porPlaca);
+    if(typeof atualizarNumeroNotaAuto === 'function') atualizarNumeroNotaAuto();
+}
+
+// Se todas as placas têm o mesmo dia de vencimento e o campo Vencimento
+// está vazio, sugere a data no mês de referência.
+function vcSugerirVencimentoNota(){
+    const campo = vcEl('notaVencimento');
+    if(!campo || campo.value) return;
+    const dias = [...new Set(vcPlacasNota.map(id => vcDiaVencimento(vcVinculoAtual(id))).filter(d => d != null))];
+    if(dias.length !== 1) return;
+    const mes = vcEl('notaMesReferencia')?.value || vcHoje().slice(0, 7);
+    const [a, m] = mes.split('-').map(Number);
+    const ultimo = new Date(a, m, 0).getDate();
+    campo.value = `${mes}-${String(Math.min(dias[0], ultimo)).padStart(2, '0')}`;
+}
+
+// Usado por gerarNotaLocacao() (faturamento.js) no modo "Por placa".
+// Devolve {contratoId, linhas} ou lança um erro com a mensagem para o usuário.
+function vcDadosNotaPorPlacas(mesRef){
+    if(vcPlacasNota.length === 0) throw new Error('Escolha pelo menos uma placa.');
+    const [ano, mes] = mesRef.split('-').map(Number);
+    const inicio = `${mesRef}-01`;
+    const fim = `${mesRef}-${String(new Date(ano, mes, 0).getDate()).padStart(2, '0')}`;
+    const itens = vcPlacasNota.map(id => {
+        const v = vcVeiculo(id);
+        const cv = VC.vinculos
+            .filter(x => x.veiculo_id === id && (!x.data_inicio || x.data_inicio <= fim) && (!x.data_fim || x.data_fim > inicio))
+            .sort((a, b) => (b.data_inicio || '').localeCompare(a.data_inicio || '') || b.id - a.id)[0];
+        if(!cv) throw new Error(`${v.placa} não estava locado no mês de referência.`);
+        return {v, cv, c: vcContrato(cv.contrato_id)};
+    });
+    const clientes = [...new Set(itens.map(i => i.c?.cliente_id))];
+    if(clientes.length > 1){
+        throw new Error('As placas escolhidas são de empresas diferentes. Gere uma nota para cada empresa.');
     }
-
+    return {
+        contratoId: itens[0].c.id,
+        linhas: itens.map(i => ({placa: i.v.placa || '', modelo: i.v.modelo || '', valor: Number(i.cv.valor) || 0}))
+    };
 }
 
 // ---------------------------------------------------------------- inicialização
@@ -883,10 +689,10 @@ document.addEventListener('DOMContentLoaded', () => {
     vcEl('filtroVeiculoPlaca')?.addEventListener('input', vcRenderizar);
     vcEl('filtroVeiculoSituacao')?.addEventListener('change', vcRenderizar);
     vcEl('vcSelecionarTodos')?.addEventListener('change', e => vcSelecionarTodosVisiveis(e.target.checked));
-    vcEl('vcMostrarEncerrados')?.addEventListener('change', vcRenderizarContratos);
-    vcEl('mvSituacaoLocado')?.addEventListener('change', vcAtualizarBlocosSituacao);
-    vcEl('mvSituacaoDisponivel')?.addEventListener('change', vcAtualizarBlocosSituacao);
-    vcEl('mvContrato')?.addEventListener('change', vcPreencherDadosContratoNoModal);
+    vcEl('mvSituacao')?.addEventListener('change', vcAtualizarModalConjunto);
+    vcEl('mvCliente')?.addEventListener('change', vcAtualizarContratosModal);
+    vcEl('notaModoContrato')?.addEventListener('change', vcAlternarModoNota);
+    vcEl('notaModoPlacas')?.addEventListener('change', vcAlternarModoNota);
 });
 
 vcCarregar();

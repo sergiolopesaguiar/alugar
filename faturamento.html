@@ -136,7 +136,7 @@
 
     <div class="flex-grow-1 p-3 p-md-4">
 
-        <div class="card shadow no-print">
+        <div class="card shadow no-print" id="notaCard">
 
             <div class="card-header bg-primary text-white d-flex flex-wrap justify-content-between align-items-center gap-2">
 
@@ -148,11 +148,34 @@
 
             <div class="card-body">
 
-                <p class="text-muted small mb-2">Monta a nota de locação do contrato escolhido (veículos e valores) pronta para impressão/PDF, numa nova aba. O número da nota é sugerido automaticamente (editável) a partir do contrato e da data de emissão. Campos como condição de pagamento e inscrição estadual podem ser digitados/ajustados direto na nota antes de imprimir.</p>
+                <p class="text-muted small mb-2">Monta a nota de locação por contrato ou por placa (escolha as placas aqui, ou marque os veículos na tabela "Veículos e Contratos" e use "Gerar nota de locação") com veículos e valores, pronta para impressão/PDF, numa nova aba. O número da nota é sugerido automaticamente (editável) a partir do contrato e da data de emissão. Campos como condição de pagamento e inscrição estadual podem ser digitados/ajustados direto na nota antes de imprimir.</p>
+
+                <div class="mb-2">
+                    <span class="small text-muted me-2">Gerar por:</span>
+                    <div class="form-check form-check-inline">
+                        <input class="form-check-input" type="radio" name="notaModo" id="notaModoContrato" checked>
+                        <label class="form-check-label" for="notaModoContrato">Contrato</label>
+                    </div>
+                    <div class="form-check form-check-inline">
+                        <input class="form-check-input" type="radio" name="notaModo" id="notaModoPlacas">
+                        <label class="form-check-label" for="notaModoPlacas">Placa</label>
+                    </div>
+                </div>
+
+                <div id="notaBlocoPlacas" class="d-none mb-2">
+                    <div class="d-flex gap-2 flex-wrap align-items-end">
+                        <div>
+                            <label class="form-label mb-0 small text-muted">Placa</label>
+                            <select id="notaPlacaSelect" class="form-select" style="min-width:260px"></select>
+                        </div>
+                        <button type="button" class="btn btn-outline-primary" onclick="vcAdicionarPlacaNota()">Adicionar placa</button>
+                    </div>
+                    <div id="notaPlacasLista" class="mt-2"></div>
+                </div>
 
                 <div class="d-flex gap-2 flex-wrap align-items-end">
 
-                    <div>
+                    <div id="notaBlocoContrato">
                         <label class="form-label mb-0 small text-muted">Contrato</label>
                         <select id="notaContratoId" class="form-select" style="min-width:260px">
                             <option value="" selected disabled>Selecione o contrato...</option>
@@ -199,7 +222,7 @@
 
             <div class="card-body">
 
-                <p class="text-muted small mb-3">Todos os veículos da frota e sua situação de contrato. Veículos "Locado" estão vinculados a um contrato vigente e devem ser considerados no faturamento; veículos "Disponível" não estão em nenhum contrato no momento. Use o ícone <i class="bi bi-pencil-square"></i> para editar um veículo, ou marque vários para alterar em conjunto. Toda a administração de contratos é feita aqui.</p>
+                <p class="text-muted small mb-3">Todos os veículos da frota e sua situação de contrato. Veículos "Locado" estão vinculados a um contrato vigente e devem ser considerados no faturamento; veículos "Disponível" não estão em nenhum contrato no momento. Use o ícone <i class="bi bi-pencil-square"></i> para editar o veículo na própria linha (situação, empresa, dia de vencimento, início e valor), ou marque vários para alterar em conjunto ou gerar a nota de locação.</p>
 
                 <div class="row g-2 mb-3">
 
@@ -248,48 +271,14 @@
                         <option value="locado">Somente Locados</option>
                         <option value="disponivel">Somente Disponíveis</option>
                     </select>
-                    <div class="ms-auto d-flex gap-2 flex-wrap">
-                        <button type="button" class="btn btn-outline-primary" onclick="vcAlternarPainelContratos()"><i class="bi bi-file-earmark-text"></i> Contratos (<span id="vcQtdContratos">0</span>)</button>
-                        <button type="button" class="btn btn-primary" onclick="vcAbrirContrato(null)"><i class="bi bi-plus-lg"></i> Novo contrato</button>
-                    </div>
                 </div>
 
                 <div id="vcBarraSelecao" class="alert alert-primary d-flex flex-wrap align-items-center gap-2 py-2 d-none no-print">
                     <strong id="vcQtdSelecionados" class="me-2">0 veículos selecionados</strong>
-                    <button type="button" class="btn btn-sm btn-primary" onclick="vcEditarSelecionados()"><i class="bi bi-pencil-square"></i> Editar selecionados</button>
-                    <button type="button" class="btn btn-sm btn-outline-primary" onclick="vcAbrirContrato(null)"><i class="bi bi-plus-lg"></i> Novo contrato com os disponíveis</button>
-                    <button type="button" class="btn btn-sm btn-outline-secondary" onclick="vcEditarSelecionados('disponivel')"><i class="bi bi-box-arrow-left"></i> Marcar como Disponível</button>
+                    <button type="button" class="btn btn-sm btn-primary" onclick="vcAbrirEdicaoConjunto()"><i class="bi bi-pencil-square"></i> Editar selecionados</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" onclick="vcAbrirEdicaoConjunto('disponivel')"><i class="bi bi-box-arrow-left"></i> Marcar como Disponível</button>
+                    <button type="button" class="btn btn-sm btn-outline-primary" onclick="vcNotaDosSelecionados()"><i class="bi bi-file-earmark-text"></i> Gerar nota de locação</button>
                     <button type="button" class="btn btn-sm btn-link ms-auto" onclick="vcLimparSelecao()">Limpar seleção</button>
-                </div>
-
-                <div id="vcPainelContratos" class="border rounded p-2 p-md-3 mb-3 bg-light d-none no-print">
-                    <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
-                        <strong>Contratos</strong>
-                        <div class="form-check ms-3 mb-0">
-                            <input class="form-check-input" type="checkbox" id="vcMostrarEncerrados">
-                            <label class="form-check-label small" for="vcMostrarEncerrados">Mostrar encerrados</label>
-                        </div>
-                        <button type="button" class="btn btn-sm btn-outline-secondary ms-auto" onclick="vcAlternarPainelContratos()">Fechar</button>
-                    </div>
-                    <div class="table-responsive">
-                        <table class="table table-sm table-striped mb-0 bg-white">
-                            <thead>
-                                <tr>
-                                    <th>ID</th>
-                                    <th>Cliente</th>
-                                    <th>Início</th>
-                                    <th>Fim</th>
-                                    <th>Dia venc.</th>
-                                    <th>Veículos</th>
-                                    <th>Valor mensal</th>
-                                    <th>Situação</th>
-                                    <th>Observação</th>
-                                    <th>Ações</th>
-                                </tr>
-                            </thead>
-                            <tbody id="vcListaContratos"></tbody>
-                        </table>
-                    </div>
                 </div>
 
                 <div class="table-responsive">
@@ -420,161 +409,68 @@
 
 </div>
 
-<!-- Veículos e Contratos: editar veículo(s) -->
+<!-- Veículos e Contratos: editar vários veículos de uma vez -->
 <div class="modal fade" id="modalVeiculos" tabindex="-1" aria-hidden="true">
-    <div class="modal-dialog modal-lg modal-dialog-scrollable">
+    <div class="modal-dialog modal-lg">
         <div class="modal-content">
             <div class="modal-header">
-                <h5 class="modal-title" id="mvTitulo">Editar veículo</h5>
+                <h5 class="modal-title" id="mvTitulo">Editar veículos selecionados</h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
             </div>
             <div class="modal-body">
                 <div id="mvLista" class="mb-3"></div>
 
-                <label class="form-label mb-1 fw-semibold">Situação</label>
-                <div class="mb-3">
-                    <div class="form-check form-check-inline">
-                        <input class="form-check-input" type="radio" name="mvSituacao" id="mvSituacaoLocado" value="locado">
-                        <label class="form-check-label" for="mvSituacaoLocado">Locado</label>
-                    </div>
-                    <div class="form-check form-check-inline">
-                        <input class="form-check-input" type="radio" name="mvSituacao" id="mvSituacaoDisponivel" value="disponivel">
-                        <label class="form-check-label" for="mvSituacaoDisponivel">Disponível</label>
+                <div class="row g-2 mb-2">
+                    <div class="col-12 col-sm-4">
+                        <label class="form-label mb-0">Situação</label>
+                        <select id="mvSituacao" class="form-select">
+                            <option value="locado">Locado</option>
+                            <option value="disponivel">Disponível</option>
+                        </select>
                     </div>
                 </div>
 
                 <div id="mvBlocoDisponivel" class="d-none">
-                    <div class="row g-2 align-items-end">
-                        <div class="col-12 col-sm-5">
+                    <div class="row g-2">
+                        <div class="col-12 col-sm-4">
                             <label class="form-label mb-0">Disponível a partir de</label>
                             <input id="mvDataFim" type="date" class="form-control">
                         </div>
                     </div>
-                    <div id="mvResumoDisponivel" class="small text-muted mt-2"></div>
+                    <div class="form-text">Encerra a locação dos veículos sem apagar o histórico. Os totais são recalculados.</div>
                 </div>
 
                 <div id="mvBlocoLocado">
                     <div class="row g-2">
-                        <div class="col-12 col-md-7">
-                            <label class="form-label mb-0">Contrato</label>
+                        <div class="col-12 col-md-6">
+                            <label class="form-label mb-0">Empresa (cliente)</label>
+                            <select id="mvCliente" class="form-select"></select>
+                        </div>
+                        <div class="col-12 col-md-6">
+                            <label class="form-label mb-0">Contrato da empresa</label>
                             <select id="mvContrato" class="form-select"></select>
                         </div>
-                        <div class="col-12 col-md-5">
-                            <label class="form-label mb-0">Valor mensal do veículo</label>
-                            <input id="mvValor" type="number" step="0.01" min="0" class="form-control">
+                        <div class="col-6 col-md-4">
+                            <label class="form-label mb-0">Dia de vencimento</label>
+                            <input id="mvDia" type="number" min="1" max="31" step="1" class="form-control" placeholder="Manter">
                         </div>
-                        <div class="col-12"><div id="mvValorAjuda" class="form-text mt-0"></div></div>
-                    </div>
-
-                    <div id="mvBlocoContratoDados" class="border rounded p-2 mt-3 d-none">
-                        <div class="small fw-semibold mb-1">Dados do contrato</div>
-                        <div id="mvAvisoContrato" class="small text-muted mb-2"></div>
-                        <div class="row g-2">
-                            <div class="col-12 col-md-6">
-                                <label class="form-label mb-0">Cliente (empresa responsável)</label>
-                                <select id="mvCliente" class="form-select"></select>
-                            </div>
-                            <div class="col-6 col-md-3">
-                                <label class="form-label mb-0">Data inicial</label>
-                                <input id="mvDataInicial" type="date" class="form-control">
-                            </div>
-                            <div class="col-6 col-md-3">
-                                <label class="form-label mb-0">Data final</label>
-                                <input id="mvDataFinal" type="date" class="form-control">
-                            </div>
-                            <div class="col-6 col-md-3">
-                                <label class="form-label mb-0">Dia de vencimento</label>
-                                <input id="mvDiaVenc" type="number" min="1" max="31" step="1" class="form-control" placeholder="1 a 31">
-                            </div>
-                            <div class="col-12 col-md-9">
-                                <label class="form-label mb-0">Observação</label>
-                                <input id="mvObs" class="form-control" placeholder="Observação">
-                            </div>
+                        <div class="col-6 col-md-4">
+                            <label class="form-label mb-0">Início da locação</label>
+                            <input id="mvInicio" type="date" class="form-control">
+                        </div>
+                        <div class="col-12 col-md-4">
+                            <label class="form-label mb-0">Valor mensal (cada)</label>
+                            <input id="mvValor" type="number" step="0.01" min="0" class="form-control" placeholder="Manter">
                         </div>
                     </div>
+                    <div class="form-text">Campos vazios mantêm o que cada veículo já tem. Os totais são recalculados automaticamente.</div>
                 </div>
 
-                <div id="mvHistorico" class="border-top pt-2 mt-3 d-none"></div>
                 <div id="mvErro" class="alert alert-danger mt-3 mb-0 d-none"></div>
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
-                <button type="button" id="mvBtnSalvar" class="btn btn-success" onclick="vcSalvarVeiculos()">Salvar</button>
-            </div>
-        </div>
-    </div>
-</div>
-
-<!-- Veículos e Contratos: novo / editar contrato -->
-<div class="modal fade" id="modalContrato" tabindex="-1" aria-hidden="true">
-    <div class="modal-dialog modal-xl modal-dialog-scrollable">
-        <div class="modal-content">
-            <div class="modal-header">
-                <h5 class="modal-title" id="mcTitulo">Contrato</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
-            </div>
-            <div class="modal-body">
-                <div class="row g-2 mb-3">
-                    <div class="col-12 col-md-4">
-                        <label class="form-label mb-0">Cliente (empresa responsável)</label>
-                        <select id="mcCliente" class="form-select"></select>
-                    </div>
-                    <div class="col-6 col-md-2">
-                        <label class="form-label mb-0">Data inicial</label>
-                        <input id="mcDataInicial" type="date" class="form-control">
-                    </div>
-                    <div class="col-6 col-md-2">
-                        <label class="form-label mb-0">Data final</label>
-                        <input id="mcDataFinal" type="date" class="form-control">
-                    </div>
-                    <div class="col-6 col-md-1">
-                        <label class="form-label mb-0">Dia venc.</label>
-                        <input id="mcDiaVenc" type="number" min="1" max="31" step="1" class="form-control" placeholder="Dia">
-                    </div>
-                    <div class="col-12 col-md-3">
-                        <label class="form-label mb-0">Observação</label>
-                        <input id="mcObs" class="form-control" placeholder="Observação">
-                    </div>
-                </div>
-
-                <div id="mcBlocoVeiculos">
-                    <label class="form-label mb-1">Veículos deste contrato (cada um com seu valor mensal)</label>
-                    <div class="d-flex gap-2 mb-2">
-                        <select id="mcVeiculoSelect" class="form-select"></select>
-                        <button type="button" class="btn btn-outline-primary" onclick="vcAdicionarAoContrato()">Adicionar</button>
-                    </div>
-                    <div id="mcLista" class="border rounded mb-2"></div>
-                    <div id="mcTotal" class="small"></div>
-                    <div class="form-text">Ao retirar um veículo, o vínculo é encerrado (fica no histórico) e o total do contrato é recalculado automaticamente.</div>
-                </div>
-
-                <div id="mcErro" class="alert alert-danger mt-3 mb-0 d-none"></div>
-            </div>
-            <div class="modal-footer">
-                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
-                <button type="button" id="mcBtnSalvar" class="btn btn-success" onclick="vcSalvarContrato()">Salvar contrato</button>
-            </div>
-        </div>
-    </div>
-</div>
-
-<!-- Veículos e Contratos: encerrar contrato -->
-<div class="modal fade" id="modalEncerrar" tabindex="-1" aria-hidden="true">
-    <div class="modal-dialog">
-        <div class="modal-content">
-            <div class="modal-header">
-                <h5 class="modal-title">Encerrar contrato</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
-            </div>
-            <div class="modal-body">
-                <p id="meResumo" class="small"></p>
-                <label class="form-label mb-0">Último dia do contrato</label>
-                <input id="meData" type="date" class="form-control">
-                <div id="meErro" class="alert alert-danger mt-3 mb-0 d-none"></div>
-            </div>
-            <div class="modal-footer">
-                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
-                <button type="button" id="meBtnConfirmar" class="btn btn-danger" onclick="vcConfirmarEncerrar()">Encerrar contrato</button>
+                <button type="button" id="mvBtnSalvar" class="btn btn-success" onclick="vcSalvarConjunto()">Salvar</button>
             </div>
         </div>
     </div>
@@ -604,9 +500,9 @@
 
 <script src="auth.js?v=3"></script>
 
-<script src="faturamento.js?v=10"></script>
+<script src="faturamento.js?v=11"></script>
 
-<script src="veiculos-contratos.js?v=1"></script>
+<script src="veiculos-contratos.js?v=2"></script>
 
 </body>
 

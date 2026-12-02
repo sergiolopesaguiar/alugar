@@ -380,7 +380,12 @@ function atualizarNumeroNotaAuto(){
     const campoNumero = document.getElementById('notaNumero');
     if(!campoNumero) return;
 
-    const contratoId = document.getElementById('notaContratoId').value;
+    const porPlaca = document.getElementById('notaModoPlacas')?.checked;
+    let contratoId = document.getElementById('notaContratoId').value;
+    if(porPlaca){
+        try { contratoId = vcDadosNotaPorPlacas(document.getElementById('notaMesReferencia').value || new Date().toISOString().slice(0, 7)).contratoId; }
+        catch(e){ return; }
+    }
     const dataEmissaoIso = document.getElementById('notaDataEmissao').value;
 
     if(!contratoId || !dataEmissaoIso) return;
@@ -561,61 +566,94 @@ function montarHtmlNotaLocacao(dados){
 
 async function gerarNotaLocacao(){
 
-    const contratoId = document.getElementById('notaContratoId').value;
+    const mesRef = document.getElementById('notaMesReferencia').value || new Date().toISOString().slice(0, 7);
+    const porPlaca = document.getElementById('notaModoPlacas')?.checked;
 
-    if(!contratoId){
-        alert('Selecione o contrato.');
-        return;
+    let contratoId;
+    let contrato;
+    let linhas;
+
+    if(porPlaca){
+
+        // Nota por placa (pedido do Sérgio): as placas escolhidas (ou os
+        // veículos selecionados na tabela "Veículos e Contratos") viram as
+        // linhas da nota. Todas precisam ser da mesma empresa; o
+        // destinatário e o número da nota vêm do contrato delas.
+        let dados;
+        try {
+            dados = vcDadosNotaPorPlacas(mesRef);
+        } catch(e){
+            alert(e.message);
+            return;
+        }
+        contratoId = dados.contratoId;
+        contrato = todosContratos.find(c => c.id === Number(contratoId));
+        linhas = dados.linhas.map(l => ({
+            ...l,
+            valorFmt: l.valor.toLocaleString('pt-BR', {style:'currency', currency:'BRL'})
+        }));
+
+    } else {
+
+        contratoId = document.getElementById('notaContratoId').value;
+
+        if(!contratoId){
+            alert('Selecione o contrato.');
+            return;
+        }
+
+        contrato = todosContratos.find(c => c.id === Number(contratoId));
+
+        if(!contrato){
+            alert('Contrato não encontrado - recarregue a página e tente de novo.');
+            return;
+        }
+
+        const {data: todosVinculos, error} = await supabaseClient
+            .from('contratos_veiculos')
+            .select('valor, data_inicio, data_fim, veiculos(placa, modelo)')
+            .eq('contrato_id', Number(contratoId));
+
+        if(error){
+            alert('Erro ao carregar os veículos do contrato: ' + error.message);
+            return;
+        }
+
+        // Só entram na nota os veículos que estavam no contrato no mês de
+        // referência. Vínculos encerrados (veículo retirado/Disponível) ficam
+        // no histórico com data_fim preenchida - data_fim é exclusiva
+        // ("disponível a partir de"), por isso data_fim > 1º dia do mês.
+        const [anoRef, mesRefNum] = mesRef.split('-').map(Number);
+        const inicioMesRef = `${mesRef}-01`;
+        const fimMesRef = `${mesRef}-${String(new Date(anoRef, mesRefNum, 0).getDate()).padStart(2, '0')}`;
+        const vinculos = (todosVinculos || []).filter(v =>
+            (!v.data_inicio || v.data_inicio <= fimMesRef) &&
+            (!v.data_fim || v.data_fim > inicioMesRef)
+        );
+
+        if(vinculos.length === 0){
+            alert('Este contrato não tem veículos vinculados no mês de referência escolhido.');
+            return;
+        }
+
+        // Valor próprio do veículo (contratos_veiculos.valor); se vazio,
+        // divide o total do contrato igualmente entre os veículos.
+        linhas = vinculos.map(v => {
+            const valor = v.valor != null ? Number(v.valor) : (Number(contrato.valor || 0) / vinculos.length);
+            return {
+                placa: v.veiculos?.placa || '',
+                modelo: v.veiculos?.modelo || '',
+                valor,
+                valorFmt: valor.toLocaleString('pt-BR', {style:'currency', currency:'BRL'})
+            };
+        });
+
     }
-
-    const contrato = todosContratos.find(c => c.id === Number(contratoId));
 
     if(!contrato){
         alert('Contrato não encontrado - recarregue a página e tente de novo.');
         return;
     }
-
-    const {data: todosVinculos, error} = await supabaseClient
-        .from('contratos_veiculos')
-        .select('valor, data_inicio, data_fim, veiculos(placa, modelo)')
-        .eq('contrato_id', Number(contratoId));
-
-    if(error){
-        alert('Erro ao carregar os veículos do contrato: ' + error.message);
-        return;
-    }
-
-    // Só entram na nota os veículos que estavam no contrato no mês de
-    // referência. Vínculos encerrados (veículo retirado/Disponível) ficam no
-    // histórico com data_fim preenchida - data_fim é exclusiva ("disponível
-    // a partir de"), por isso a comparação é data_fim > primeiro dia do mês.
-    const mesRef = document.getElementById('notaMesReferencia').value || new Date().toISOString().slice(0, 7);
-    const [anoRef, mesRefNum] = mesRef.split('-').map(Number);
-    const inicioMesRef = `${mesRef}-01`;
-    const fimMesRef = `${mesRef}-${String(new Date(anoRef, mesRefNum, 0).getDate()).padStart(2, '0')}`;
-    const vinculos = (todosVinculos || []).filter(v =>
-        (!v.data_inicio || v.data_inicio <= fimMesRef) &&
-        (!v.data_fim || v.data_fim > inicioMesRef)
-    );
-
-    if(vinculos.length === 0){
-        alert('Este contrato não tem veículos vinculados no mês de referência escolhido.');
-        return;
-    }
-
-    // Mesma regra de fallback usada na seção "Veículos e Contratos" acima:
-    // usa o valor próprio do veículo (contratos_veiculos.valor) quando
-    // preenchido, senão divide o valor total do contrato igualmente entre
-    // os veículos vinculados.
-    const linhas = vinculos.map(v => {
-        const valor = v.valor != null ? Number(v.valor) : (Number(contrato.valor || 0) / vinculos.length);
-        return {
-            placa: v.veiculos?.placa || '',
-            modelo: v.veiculos?.modelo || '',
-            valor,
-            valorFmt: valor.toLocaleString('pt-BR', {style:'currency', currency:'BRL'})
-        };
-    });
 
     const total = linhas.reduce((soma, l) => soma + l.valor, 0);
 
