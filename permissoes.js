@@ -22,7 +22,6 @@ const ROTINAS = [
     {codigo: 'veiculos', label: 'Veículos'},
     {codigo: 'atividades', label: 'Atividades'},
     {codigo: 'condutor', label: 'Condutor'},
-    {codigo: 'contratos', label: 'Contratos'},
     {codigo: 'manutencao', label: 'Manutenção'},
     {codigo: 'historico_manutencoes', label: 'Veículos > Histórico de Manutenções'},
     {codigo: 'relatorio_inventario_veiculos', label: 'Relatórios > Inventário de Veículos'},

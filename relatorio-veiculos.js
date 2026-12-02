@@ -21,7 +21,7 @@ async function carregar(){
 
     const {data, error} = await supabaseClient
         .from('veiculos')
-        .select('*, manutencao(oficina, telefone, email, responsavel), contratos_veiculos(contratos(id, data_inicial, data_final, clientes(nome, cpf_cnpj)))')
+        .select('*, manutencao(oficina, telefone, email, responsavel), contratos_veiculos(data_fim, contratos(id, data_inicial, data_final, clientes(nome, cpf_cnpj)))')
         .order('placa');
 
     if(error){
@@ -118,7 +118,12 @@ function renderizarVeiculos(lista){
         const dataCompra = v.data_compra ? new Date(v.data_compra + 'T00:00:00').toLocaleDateString('pt-BR') : '';
         const valorCompra = v.valor_compra != null ? Number(v.valor_compra).toLocaleString('pt-BR', {style:'currency', currency:'BRL'}) : '';
 
+        // Só vínculos ativos: vínculos encerrados (veículo retirado do
+        // contrato ou marcado como Disponível) ficam no banco como histórico,
+        // com data_fim preenchida (exclusiva - "disponível a partir de").
+        const hojeRel = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
         const contratos = (v.contratos_veiculos || [])
+            .filter(cv => !cv.data_fim || cv.data_fim > hojeRel)
             .map(cv => cv.contratos?.clientes?.cpf_cnpj || cv.contratos?.clientes?.nome)
             .filter(Boolean)
             .join(', ') || '';

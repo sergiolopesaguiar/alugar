@@ -240,16 +240,6 @@ document.addEventListener('DOMContentLoaded', () => {
         campoMes.value = new Date().toISOString().slice(0, 7);
     }
 
-    const filtroPlaca = document.getElementById('filtroVeiculoPlaca');
-    if(filtroPlaca){
-        filtroPlaca.addEventListener('input', renderizarVeiculosFaturamento);
-    }
-
-    const filtroSituacao = document.getElementById('filtroVeiculoSituacao');
-    if(filtroSituacao){
-        filtroSituacao.addEventListener('change', renderizarVeiculosFaturamento);
-    }
-
     // Nota de Locação: mês de referência e data de emissão começam
     // preenchidos (mês atual e hoje), por conveniência - ambos continuam
     // editáveis antes de gerar.
@@ -271,163 +261,11 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 // ---------------------------------------------------------------------
-// Seção "Veículos e Contratos" (pedido do Sérgio, baseado na planilha
-// CARROS_FATURAR.pdf): mostra TODOS os veículos da frota e, para cada um,
-// se está "Locado" (vinculado a um contrato vigente - sem data_final, ou
-// com data_final ainda não vencida) ou "Disponível". Serve para visualizar
-// de forma rápida quais veículos devem compor o faturamento do mês.
+// Seção "Veículos e Contratos": toda a lógica (listagem, indicadores e a
+// administração completa de contratos, que antes ficava em Cadastros >
+// Contratos) está em veiculos-contratos.js, carregado logo depois deste
+// arquivo em faturamento.html.
 // ---------------------------------------------------------------------
-
-let todosVeiculosFaturamento = []; // cache local para os filtros de placa/situação
-
-async function carregarVeiculosFaturamento(){
-
-    const {data: veiculos, error: errV} = await supabaseClient
-        .from('veiculos')
-        .select('id, placa, fabricante, modelo, status')
-        .order('placa');
-
-    if(errV){
-        document.getElementById('listaVeiculosFaturamento').innerHTML =
-            `<tr><td colspan="8" class="text-danger">Erro ao carregar veículos: ${errV.message}</td></tr>`;
-        return;
-    }
-
-    // Traz também contratos.dia_vencimento (dia do mês em que o cliente paga).
-    // Se a coluna ainda não existir no banco, refaz a consulta sem ela para a
-    // tela continuar funcionando (a coluna de vencimento fica em branco).
-    let {data: vinculos, error: errVinc} = await supabaseClient
-        .from('contratos_veiculos')
-        .select('veiculo_id, valor, contratos(id, valor, data_inicial, data_final, dia_vencimento, clientes(nome))');
-
-    if(errVinc && /dia_vencimento/.test(errVinc.message || '')){
-        ({data: vinculos, error: errVinc} = await supabaseClient
-            .from('contratos_veiculos')
-            .select('veiculo_id, valor, contratos(id, valor, data_inicial, data_final, clientes(nome))'));
-    }
-
-    if(errVinc){
-        document.getElementById('listaVeiculosFaturamento').innerHTML =
-            `<tr><td colspan="8" class="text-danger">Erro ao carregar contratos: ${errVinc.message}</td></tr>`;
-        return;
-    }
-
-    const hojeStr = new Date().toISOString().slice(0, 10);
-
-    // Para cada veículo, guarda o contrato vigente (sem data_final, ou com
-    // data_final ainda não vencida) e o valor mensal daquele veículo
-    // específico dentro do vínculo (contratos_veiculos.valor). Se por algum
-    // motivo houver mais de um vínculo vigente para o mesmo veículo, fica com
-    // o contrato de id mais alto (o mais recente) - cenário que não deveria
-    // ocorrer em uso normal.
-    const contratoPorVeiculo = {};
-    const valorVinculoPorVeiculo = {};
-
-    (vinculos || []).forEach(v => {
-        const c = v.contratos;
-        if(!c) return;
-        const vigente = !c.data_final || c.data_final >= hojeStr;
-        if(!vigente) return;
-        const atual = contratoPorVeiculo[v.veiculo_id];
-        if(!atual || c.id > atual.id){
-            contratoPorVeiculo[v.veiculo_id] = c;
-            valorVinculoPorVeiculo[v.veiculo_id] = v.valor;
-        }
-    });
-
-    // Cada veículo de um contrato pode ter seu próprio valor mensal, gravado
-    // na própria linha de contratos_veiculos (tela de Contratos). Usa esse
-    // valor quando preenchido. Só para contratos antigos/ainda não migrados
-    // (contratos_veiculos.valor vazio) é que cai de volta para dividir o
-    // valor TOTAL do contrato igualmente entre os veículos vinculados a ele.
-    const contagemPorContrato = {};
-    Object.values(contratoPorVeiculo).forEach(c => {
-        contagemPorContrato[c.id] = (contagemPorContrato[c.id] || 0) + 1;
-    });
-
-    todosVeiculosFaturamento = (veiculos || []).map(vei => {
-        const contrato = contratoPorVeiculo[vei.id] || null;
-        const valorVinculo = valorVinculoPorVeiculo[vei.id];
-        let valorMensal = null;
-        if(valorVinculo != null){
-            valorMensal = Number(valorVinculo);
-        } else if(contrato && contrato.valor != null){
-            valorMensal = Number(contrato.valor) / (contagemPorContrato[contrato.id] || 1);
-        }
-        return {...vei, contrato, locado: !!contrato, valorMensal};
-    });
-
-    renderizarVeiculosFaturamento();
-
-}
-
-function renderizarVeiculosFaturamento(){
-
-    const filtroPlaca = (document.getElementById('filtroVeiculoPlaca')?.value || '').trim().toUpperCase();
-    const filtroSituacao = document.getElementById('filtroVeiculoSituacao')?.value || '';
-
-    let lista = todosVeiculosFaturamento;
-
-    if(filtroPlaca){
-        lista = lista.filter(v => v.placa?.toUpperCase().includes(filtroPlaca));
-    }
-
-    if(filtroSituacao === 'locado'){
-        lista = lista.filter(v => v.locado);
-    } else if(filtroSituacao === 'disponivel'){
-        lista = lista.filter(v => !v.locado);
-    }
-
-    let html = '';
-
-    lista.forEach(v => {
-
-        const veiculoDesc = [v.fabricante, v.modelo].filter(Boolean).join(' ') || '-';
-        const situacaoBadge = v.locado
-            ? '<span class="badge bg-success">Locado</span>'
-            : '<span class="badge bg-secondary">Disponível</span>';
-        const cliente = v.contrato?.clientes?.nome ?? '';
-        const contratoTxt = v.contrato ? `#${v.contrato.id}` : '';
-        const diaVenc = v.contrato?.dia_vencimento != null
-            ? `Dia ${String(v.contrato.dia_vencimento).padStart(2, '0')}`
-            : '';
-        const inicioContrato = v.contrato?.data_inicial
-            ? new Date(v.contrato.data_inicial + 'T00:00:00').toLocaleDateString('pt-BR')
-            : '';
-        const valor = v.valorMensal != null
-            ? v.valorMensal.toLocaleString('pt-BR', {style:'currency', currency:'BRL'})
-            : '';
-
-        html += `
-        <tr>
-            <td>${v.placa}</td>
-            <td>${veiculoDesc}</td>
-            <td>${situacaoBadge}</td>
-            <td>${cliente}</td>
-            <td class="text-nowrap">${diaVenc}</td>
-            <td class="text-nowrap">${inicioContrato}</td>
-            <td>${contratoTxt}</td>
-            <td class="text-nowrap">${valor}</td>
-        </tr>
-        `;
-
-    });
-
-    document.getElementById('listaVeiculosFaturamento').innerHTML =
-        html || '<tr><td colspan="8" class="text-muted">Nenhum veículo encontrado.</td></tr>';
-
-    document.getElementById('cardTotalVeiculos').textContent = todosVeiculosFaturamento.length;
-    document.getElementById('cardVeiculosLocados').textContent = todosVeiculosFaturamento.filter(v => v.locado).length;
-    document.getElementById('cardVeiculosDisponiveis').textContent = todosVeiculosFaturamento.filter(v => !v.locado).length;
-
-    const totalFaturar = todosVeiculosFaturamento
-        .filter(v => v.locado)
-        .reduce((soma, v) => soma + (Number(v.valorMensal) || 0), 0);
-
-    document.getElementById('cardValorFaturar').textContent =
-        totalFaturar.toLocaleString('pt-BR', {style:'currency', currency:'BRL'});
-
-}
 
 // ---------------------------------------------------------------------
 // Geração em massa: "Gerar faturamento do mês" (pedido do Sérgio, substitui
@@ -737,9 +575,9 @@ async function gerarNotaLocacao(){
         return;
     }
 
-    const {data: vinculos, error} = await supabaseClient
+    const {data: todosVinculos, error} = await supabaseClient
         .from('contratos_veiculos')
-        .select('valor, veiculos(placa, modelo)')
+        .select('valor, data_inicio, data_fim, veiculos(placa, modelo)')
         .eq('contrato_id', Number(contratoId));
 
     if(error){
@@ -747,8 +585,21 @@ async function gerarNotaLocacao(){
         return;
     }
 
-    if(!vinculos || vinculos.length === 0){
-        alert('Este contrato não tem veículos vinculados.');
+    // Só entram na nota os veículos que estavam no contrato no mês de
+    // referência. Vínculos encerrados (veículo retirado/Disponível) ficam no
+    // histórico com data_fim preenchida - data_fim é exclusiva ("disponível
+    // a partir de"), por isso a comparação é data_fim > primeiro dia do mês.
+    const mesRef = document.getElementById('notaMesReferencia').value || new Date().toISOString().slice(0, 7);
+    const [anoRef, mesRefNum] = mesRef.split('-').map(Number);
+    const inicioMesRef = `${mesRef}-01`;
+    const fimMesRef = `${mesRef}-${String(new Date(anoRef, mesRefNum, 0).getDate()).padStart(2, '0')}`;
+    const vinculos = (todosVinculos || []).filter(v =>
+        (!v.data_inicio || v.data_inicio <= fimMesRef) &&
+        (!v.data_fim || v.data_fim > inicioMesRef)
+    );
+
+    if(vinculos.length === 0){
+        alert('Este contrato não tem veículos vinculados no mês de referência escolhido.');
         return;
     }
 
@@ -811,4 +662,3 @@ async function gerarNotaLocacao(){
 
 checarLogin();
 carregarContratosDisponiveis();
-carregarVeiculosFaturamento();
