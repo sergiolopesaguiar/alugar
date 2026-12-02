@@ -289,17 +289,26 @@ async function carregarVeiculosFaturamento(){
 
     if(errV){
         document.getElementById('listaVeiculosFaturamento').innerHTML =
-            `<tr><td colspan="6" class="text-danger">Erro ao carregar veículos: ${errV.message}</td></tr>`;
+            `<tr><td colspan="8" class="text-danger">Erro ao carregar veículos: ${errV.message}</td></tr>`;
         return;
     }
 
-    const {data: vinculos, error: errVinc} = await supabaseClient
+    // Traz também contratos.dia_vencimento (dia do mês em que o cliente paga).
+    // Se a coluna ainda não existir no banco, refaz a consulta sem ela para a
+    // tela continuar funcionando (a coluna de vencimento fica em branco).
+    let {data: vinculos, error: errVinc} = await supabaseClient
         .from('contratos_veiculos')
-        .select('veiculo_id, valor, contratos(id, valor, data_inicial, data_final, clientes(nome))');
+        .select('veiculo_id, valor, contratos(id, valor, data_inicial, data_final, dia_vencimento, clientes(nome))');
+
+    if(errVinc && /dia_vencimento/.test(errVinc.message || '')){
+        ({data: vinculos, error: errVinc} = await supabaseClient
+            .from('contratos_veiculos')
+            .select('veiculo_id, valor, contratos(id, valor, data_inicial, data_final, clientes(nome))'));
+    }
 
     if(errVinc){
         document.getElementById('listaVeiculosFaturamento').innerHTML =
-            `<tr><td colspan="6" class="text-danger">Erro ao carregar contratos: ${errVinc.message}</td></tr>`;
+            `<tr><td colspan="8" class="text-danger">Erro ao carregar contratos: ${errVinc.message}</td></tr>`;
         return;
     }
 
@@ -379,6 +388,12 @@ function renderizarVeiculosFaturamento(){
             : '<span class="badge bg-secondary">Disponível</span>';
         const cliente = v.contrato?.clientes?.nome ?? '';
         const contratoTxt = v.contrato ? `#${v.contrato.id}` : '';
+        const diaVenc = v.contrato?.dia_vencimento != null
+            ? `Dia ${String(v.contrato.dia_vencimento).padStart(2, '0')}`
+            : '';
+        const inicioContrato = v.contrato?.data_inicial
+            ? new Date(v.contrato.data_inicial + 'T00:00:00').toLocaleDateString('pt-BR')
+            : '';
         const valor = v.valorMensal != null
             ? v.valorMensal.toLocaleString('pt-BR', {style:'currency', currency:'BRL'})
             : '';
@@ -389,15 +404,17 @@ function renderizarVeiculosFaturamento(){
             <td>${veiculoDesc}</td>
             <td>${situacaoBadge}</td>
             <td>${cliente}</td>
+            <td class="text-nowrap">${diaVenc}</td>
+            <td class="text-nowrap">${inicioContrato}</td>
             <td>${contratoTxt}</td>
-            <td>${valor}</td>
+            <td class="text-nowrap">${valor}</td>
         </tr>
         `;
 
     });
 
     document.getElementById('listaVeiculosFaturamento').innerHTML =
-        html || '<tr><td colspan="6" class="text-muted">Nenhum veículo encontrado.</td></tr>';
+        html || '<tr><td colspan="8" class="text-muted">Nenhum veículo encontrado.</td></tr>';
 
     document.getElementById('cardTotalVeiculos').textContent = todosVeiculosFaturamento.length;
     document.getElementById('cardVeiculosLocados').textContent = todosVeiculosFaturamento.filter(v => v.locado).length;
