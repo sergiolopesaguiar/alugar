@@ -673,7 +673,7 @@ async function gerarNotaLocacao(){
 
         const {data: todosVinculos, error} = await supabaseClient
             .from('contratos_veiculos')
-            .select('valor, data_inicio, data_fim, veiculos(placa, modelo)')
+            .select('valor, data_inicio, data_fim, veiculo_id, veiculos(placa, modelo)')
             .eq('contrato_id', Number(contratoId));
 
         if(error){
@@ -703,6 +703,7 @@ async function gerarNotaLocacao(){
         linhas = vinculos.map(v => {
             const valor = v.valor != null ? Number(v.valor) : (Number(contrato.valor || 0) / vinculos.length);
             return {
+                veiculo_id: v.veiculo_id,
                 placa: v.veiculos?.placa || '',
                 modelo: v.veiculos?.modelo || '',
                 valor,
@@ -757,6 +758,16 @@ async function gerarNotaLocacao(){
 
     janela.document.write(html);
     janela.document.close();
+
+    // Registra esta nota como a "Última Nota" de cada veículo dela (coluna
+    // na tabela Veículos e Contratos).
+    if(typeof vcRegistrarUltimaNota === 'function'){
+        try {
+            await vcRegistrarUltimaNota(linhas.map(l => l.veiculo_id), numero, dataEmissaoIso, mesRefValor);
+        } catch(e){
+            alert('A nota foi gerada, mas não foi possível registrar a última nota nos veículos: ' + e.message);
+        }
+    }
 
 }
 

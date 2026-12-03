@@ -94,6 +94,33 @@ function vcDiaVencimento(atual){
 
 function vcFmtDia(d){ return d != null ? `Dia ${String(d).padStart(2, '0')}` : ''; }
 
+// Coluna "Última Nota": número da última Nota de Locação gerada com o
+// veículo (gravado em veiculos.ultima_nota_* por gerarNotaLocacao()), com a
+// data de emissão e o mês de referência embaixo.
+const VC_MESES = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+function vcFmtUltimaNota(v){
+    if(!v?.ultima_nota_numero) return '';
+    let detalhe = vcData(v.ultima_nota_emissao);
+    if(v.ultima_nota_mes){
+        const [a, m] = v.ultima_nota_mes.split('-').map(Number);
+        if(a && m) detalhe += (detalhe ? ' · ' : '') + `ref. ${VC_MESES[m - 1]}/${a}`;
+    }
+    return `Nº ${vcEsc(v.ultima_nota_numero)}${detalhe ? `<div class="small text-muted">${detalhe}</div>` : ''}`;
+}
+
+// Chamado por gerarNotaLocacao() depois de abrir a nota: grava a nota em
+// cada veículo dela e atualiza a tabela.
+async function vcRegistrarUltimaNota(veiculoIds, numero, emissaoIso, mesRef){
+    const ids = [...new Set((veiculoIds || []).map(Number).filter(Boolean))];
+    if(ids.length === 0) return;
+    const {error} = await supabaseClient
+        .from('veiculos')
+        .update({ultima_nota_numero: String(numero), ultima_nota_emissao: emissaoIso || null, ultima_nota_mes: mesRef || null})
+        .in('id', ids);
+    if(error) throw new Error(error.message);
+    await vcCarregar();
+}
+
 function vcContratosAbertosDoCliente(clienteId){
     return VC.contratos.filter(c => c.cliente_id === Number(clienteId) && vcContratoAberto(c));
 }
@@ -121,7 +148,7 @@ function vcModal(id){ return bootstrap.Modal.getOrCreateInstance(vcEl(id)); }
 async function vcCarregar(){
 
     const [rv, rc, rk, rl] = await Promise.all([
-        supabaseClient.from('veiculos').select('id, placa, fabricante, modelo, status').order('placa'),
+        supabaseClient.from('veiculos').select('id, placa, fabricante, modelo, status, ultima_nota_numero, ultima_nota_emissao, ultima_nota_mes').order('placa'),
         supabaseClient.from('clientes').select('id, nome, cpf_cnpj').order('nome'),
         supabaseClient.from('contratos').select('id, cliente_id, data_inicial, data_final, dia_vencimento, valor, clientes(nome, cpf_cnpj)').order('id'),
         supabaseClient.from('contratos_veiculos').select('id, contrato_id, veiculo_id, valor, dia_vencimento, data_inicio, data_fim').order('id')
@@ -131,7 +158,7 @@ async function vcCarregar(){
 
     if(erro){
         vcEl('listaVeiculosFaturamento').innerHTML =
-            `<tr><td colspan="10" class="text-danger">Erro ao carregar veículos e contratos: ${vcEsc(erro.message)}</td></tr>`;
+            `<tr><td colspan="11" class="text-danger">Erro ao carregar veículos e contratos: ${vcEsc(erro.message)}</td></tr>`;
         return;
     }
 
@@ -205,6 +232,7 @@ function vcLinhaLeitura({v, atual, locado}){
             <td>${vcEsc(veiculoDesc)}</td>
             <td>${situacao}</td>
             <td>${vcEsc(c?.clientes?.nome ?? '')}</td>
+            <td class="text-nowrap">${vcFmtUltimaNota(v)}</td>
             <td class="text-nowrap">${vcFmtDia(vcDiaVencimento(atual))}</td>
             <td class="text-nowrap">${vcData(atual?.cv.data_inicio || c?.data_inicial)}</td>
             <td>${c ? '#' + c.id : ''}</td>
@@ -228,6 +256,7 @@ function vcLinhaEdicao({v, atual, locado}){
                 </select>
             </td>
             <td class="le-locado"><select id="leCliente" class="form-select form-select-sm" style="min-width:200px" onchange="vcAtualizarContratosLinha()">${vcOpcoesClientes(clienteId)}</select></td>
+            <td class="text-nowrap">${vcFmtUltimaNota(v)}</td>
             <td class="le-locado"><input id="leDia" type="number" min="1" max="31" step="1" class="form-control form-control-sm" style="width:80px" placeholder="Dia" value="${vcDiaVencimento(atual) ?? ''}"></td>
             <td>
                 <input id="leInicio" type="date" class="form-control form-control-sm le-locado" value="${atual?.cv.data_inicio ?? vcHoje()}" title="Início da locação deste veículo">
@@ -243,7 +272,7 @@ function vcLinhaEdicao({v, atual, locado}){
                 <button class="btn btn-sm btn-outline-secondary" title="Cancelar" onclick="vcCancelarLinha()"><i class="bi bi-x-lg"></i></button>
             </td>
         </tr>
-        <tr id="vcLinhaEdicaoErro" class="d-none"><td colspan="10"><div id="leErro" class="alert alert-danger py-1 px-2 mb-0 small"></div></td></tr>`;
+        <tr id="vcLinhaEdicaoErro" class="d-none"><td colspan="11"><div id="leErro" class="alert alert-danger py-1 px-2 mb-0 small"></div></td></tr>`;
 }
 
 function vcRenderizar(){
@@ -267,7 +296,7 @@ function vcRenderizar(){
     const html = lista.map(l => l.v.id === VC.editando ? vcLinhaEdicao(l) : vcLinhaLeitura(l)).join('');
 
     vcEl('listaVeiculosFaturamento').innerHTML =
-        html || '<tr><td colspan="10" class="text-muted">Nenhum veículo encontrado.</td></tr>';
+        html || '<tr><td colspan="11" class="text-muted">Nenhum veículo encontrado.</td></tr>';
 
     if(VC.editando) vcAtualizarLinhaEdicao();
 
@@ -679,7 +708,7 @@ function vcDadosNotaPorPlacas(mesRef){
     }
     return {
         contratoId: itens[0].c.id,
-        linhas: itens.map(i => ({placa: i.v.placa || '', modelo: i.v.modelo || '', valor: Number(i.cv.valor) || 0}))
+        linhas: itens.map(i => ({veiculo_id: i.v.id, placa: i.v.placa || '', modelo: i.v.modelo || '', valor: Number(i.cv.valor) || 0}))
     };
 }
 
