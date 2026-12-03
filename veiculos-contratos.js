@@ -18,6 +18,11 @@
 //    entra no contrato aberto dessa empresa (ou num novo, criado na hora).
 //  - dia de vencimento exibido = contratos_veiculos.dia_vencimento, ou o do
 //    contrato quando o do veículo estiver vazio.
+//  - Situação "Vendido" usa os campos que já existem no cadastro de Veículos
+//    (veiculos.status = 'Vendido', comprador, data_venda). Marcar como
+//    Vendido encerra a locação ativa (data_fim = data da venda, histórico
+//    mantido); voltar para Locado/Disponível devolve status 'Ativo' e limpa
+//    comprador/data da venda - igual à tela de Veículos.
 
 const VC = {
     veiculos: [],
@@ -148,7 +153,7 @@ function vcModal(id){ return bootstrap.Modal.getOrCreateInstance(vcEl(id)); }
 async function vcCarregar(){
 
     const [rv, rc, rk, rl] = await Promise.all([
-        supabaseClient.from('veiculos').select('id, placa, fabricante, modelo, status, ultima_nota_numero, ultima_nota_emissao, ultima_nota_mes').order('placa'),
+        supabaseClient.from('veiculos').select('id, placa, fabricante, modelo, status, comprador, data_venda, ultima_nota_numero, ultima_nota_emissao, ultima_nota_mes').order('placa'),
         supabaseClient.from('clientes').select('id, nome, cpf_cnpj').order('nome'),
         supabaseClient.from('contratos').select('id, cliente_id, data_inicial, data_final, dia_vencimento, valor, clientes(nome, cpf_cnpj)').order('id'),
         supabaseClient.from('contratos_veiculos').select('id, contrato_id, veiculo_id, valor, dia_vencimento, data_inicio, data_fim').order('id')
@@ -183,10 +188,15 @@ async function vcRecarregarTudo(){
 
 // ---------------------------------------------------------------- tabela
 
+function vcVendido(v){ return v?.status === 'Vendido'; }
+
+// situacao: 'vendido' (cadastro de Veículos), senão 'locado' (vínculo ativo)
+// ou 'disponivel'.
 function vcLinhas(){
     return VC.veiculos.map(v => {
-        const atual = vcVinculoAtual(v.id);
-        return {v, atual, locado: !!atual};
+        const vendido = vcVendido(v);
+        const atual = vendido ? null : vcVinculoAtual(v.id);
+        return {v, atual, locado: !!atual, vendido, situacao: vendido ? 'vendido' : (atual ? 'locado' : 'disponivel')};
     });
 }
 
@@ -214,11 +224,16 @@ function vcOpcoesContratos(clienteId, selecionado){
     return html;
 }
 
-function vcLinhaLeitura({v, atual, locado}){
+function vcLinhaLeitura({v, atual, locado, vendido}){
     const veiculoDesc = [v.fabricante, v.modelo].filter(Boolean).join(' ') || '-';
-    const situacao = locado
-        ? '<span class="badge bg-success">Locado</span>'
-        : '<span class="badge bg-secondary">Disponível</span>';
+    const situacao = vendido
+        ? '<span class="badge bg-danger">Vendido</span>'
+        : (locado
+            ? '<span class="badge bg-success">Locado</span>'
+            : '<span class="badge bg-secondary">Disponível</span>');
+    const infoVenda = vendido && (v.comprador || v.data_venda)
+        ? `<span class="small text-muted">Vendido${v.comprador ? ' para ' + vcEsc(v.comprador) : ''}${v.data_venda ? ' em ' + vcData(v.data_venda) : ''}</span>`
+        : '';
     const c = atual?.c;
     let valor = '';
     if(atual){
@@ -231,7 +246,7 @@ function vcLinhaLeitura({v, atual, locado}){
             <td>${vcEsc(v.placa)}</td>
             <td>${vcEsc(veiculoDesc)}</td>
             <td>${situacao}</td>
-            <td>${vcEsc(c?.clientes?.nome ?? '')}</td>
+            <td>${c ? vcEsc(c.clientes?.nome ?? '') : infoVenda}</td>
             <td class="text-nowrap">${vcFmtUltimaNota(v)}</td>
             <td class="text-nowrap">${vcFmtDia(vcDiaVencimento(atual))}</td>
             <td class="text-nowrap">${vcData(atual?.cv.data_inicio || c?.data_inicial)}</td>
@@ -241,7 +256,7 @@ function vcLinhaLeitura({v, atual, locado}){
         </tr>`;
 }
 
-function vcLinhaEdicao({v, atual, locado}){
+function vcLinhaEdicao({v, atual, situacao}){
     const veiculoDesc = [v.fabricante, v.modelo].filter(Boolean).join(' ') || '-';
     const clienteId = atual?.c.cliente_id ?? '';
     return `
@@ -251,8 +266,9 @@ function vcLinhaEdicao({v, atual, locado}){
             <td>${vcEsc(veiculoDesc)}</td>
             <td>
                 <select id="leSituacao" class="form-select form-select-sm" style="min-width:120px" onchange="vcAtualizarLinhaEdicao()">
-                    <option value="locado" ${locado ? 'selected' : ''}>Locado</option>
-                    <option value="disponivel" ${!locado ? 'selected' : ''}>Disponível</option>
+                    <option value="locado" ${situacao === 'locado' ? 'selected' : ''}>Locado</option>
+                    <option value="disponivel" ${situacao === 'disponivel' ? 'selected' : ''}>Disponível</option>
+                    <option value="vendido" ${situacao === 'vendido' ? 'selected' : ''}>Vendido</option>
                 </select>
             </td>
             <td class="le-locado"><select id="leCliente" class="form-select form-select-sm" style="min-width:200px" onchange="vcAtualizarContratosLinha()">${vcOpcoesClientes(clienteId)}</select></td>
@@ -263,6 +279,12 @@ function vcLinhaEdicao({v, atual, locado}){
                 <div class="le-disponivel d-none">
                     <label class="small text-muted mb-0" for="leDataFim">Disponível a partir de</label>
                     <input id="leDataFim" type="date" class="form-control form-control-sm" value="${vcHoje()}">
+                </div>
+                <div class="le-vendido d-none">
+                    <label class="small text-muted mb-0" for="leDataVenda">Data da venda</label>
+                    <input id="leDataVenda" type="date" class="form-control form-control-sm" value="${v.data_venda ?? vcHoje()}">
+                    <label class="small text-muted mb-0 mt-1" for="leComprador">Comprador</label>
+                    <input id="leComprador" type="text" class="form-control form-control-sm" style="min-width:160px" placeholder="Comprador" value="${vcEsc(v.comprador ?? '')}">
                 </div>
             </td>
             <td class="le-locado"><select id="leContrato" class="form-select form-select-sm" style="min-width:110px" title="Contrato da empresa onde o veículo fica">${vcOpcoesContratos(clienteId, atual?.c.id)}</select></td>
@@ -284,8 +306,7 @@ function vcRenderizar(){
     let lista = todas;
 
     if(filtroPlaca) lista = lista.filter(l => (l.v.placa || '').toUpperCase().includes(filtroPlaca));
-    if(filtroSituacao === 'locado') lista = lista.filter(l => l.locado);
-    if(filtroSituacao === 'disponivel') lista = lista.filter(l => !l.locado);
+    if(filtroSituacao) lista = lista.filter(l => l.situacao === filtroSituacao);
 
     // A linha em edição continua visível mesmo que um filtro a esconderia.
     if(VC.editando && !lista.some(l => l.v.id === VC.editando)){
@@ -301,9 +322,11 @@ function vcRenderizar(){
     if(VC.editando) vcAtualizarLinhaEdicao();
 
     const locados = todas.filter(l => l.locado);
+    const vendidos = todas.filter(l => l.vendido).length;
     vcEl('cardTotalVeiculos').textContent = todas.length;
     vcEl('cardVeiculosLocados').textContent = locados.length;
-    vcEl('cardVeiculosDisponiveis').textContent = todas.length - locados.length;
+    vcEl('cardVeiculosDisponiveis').textContent = todas.filter(l => l.situacao === 'disponivel').length;
+    if(vcEl('cardVeiculosVendidos')) vcEl('cardVeiculosVendidos').textContent = vendidos ? `inclui ${vendidos} vendido(s)` : '';
     vcEl('cardValorFaturar').textContent =
         vcMoeda(locados.reduce((s, l) => s + (Number(l.atual.cv.valor) || 0), 0)) || 'R$ 0,00';
 
@@ -337,9 +360,11 @@ function vcCancelarLinha(){
 }
 
 function vcAtualizarLinhaEdicao(){
-    const locado = vcEl('leSituacao')?.value === 'locado';
+    const sit = vcEl('leSituacao')?.value;
+    const locado = sit === 'locado';
     document.querySelectorAll('#vcLinhaEdicao .le-locado').forEach(el => el.classList.toggle('invisible', !locado));
-    document.querySelectorAll('#vcLinhaEdicao .le-disponivel').forEach(el => el.classList.toggle('d-none', locado));
+    document.querySelectorAll('#vcLinhaEdicao .le-disponivel').forEach(el => el.classList.toggle('d-none', sit !== 'disponivel'));
+    document.querySelectorAll('#vcLinhaEdicao .le-vendido').forEach(el => el.classList.toggle('d-none', sit !== 'vendido'));
     const inicio = vcEl('leInicio');
     if(inicio) inicio.classList.toggle('d-none', !locado);
 }
@@ -377,8 +402,11 @@ async function vcSalvarLinha(){
     let ok = false;
     try {
         const id = VC.editando;
-        if(vcEl('leSituacao').value === 'disponivel'){
+        const sit = vcEl('leSituacao').value;
+        if(sit === 'disponivel'){
             await vcAplicar([id], {situacao: 'disponivel', dataFim: vcEl('leDataFim').value || vcHoje()});
+        } else if(sit === 'vendido'){
+            await vcAplicar([id], {situacao: 'vendido', dataVenda: vcEl('leDataVenda').value || vcHoje(), comprador: vcEl('leComprador').value.trim()});
         } else {
             await vcAplicar([id], {
                 situacao: 'locado',
@@ -439,7 +467,22 @@ async function vcRecalcularTotais(ids){
     }
 }
 
+// Grava status/comprador/data da venda no cadastro do veículo.
+async function vcGravarStatusVeiculos(ids, patch){
+    if(ids.length === 0) return;
+    const {error} = await supabaseClient.from('veiculos').update(patch).in('id', ids);
+    vcLancar(error, 'Erro ao atualizar a situação do veículo');
+}
+
+// Veículos que estavam Vendidos e voltaram para Locado/Disponível: status
+// 'Ativo' e sem comprador/data da venda (mesma regra da tela de Veículos).
+async function vcReativarVendidos(ids){
+    const vendidos = ids.filter(id => vcVendido(vcVeiculo(id)));
+    await vcGravarStatusVeiculos(vendidos, {status: 'Ativo', comprador: null, data_venda: null});
+}
+
 // Aplica a mesma alteração a um ou vários veículos.
+// op.situacao 'vendido': {dataVenda, comprador}
 // op.situacao 'disponivel': {dataFim}
 // op.situacao 'locado': {clienteId, contrato: id | 'novo', dia, inicio, valor}
 //   (undefined em dia/inicio/valor = manter o que o veículo já tem)
@@ -448,7 +491,26 @@ async function vcAplicar(ids, op){
     const hoje = vcHoje();
     const afetados = new Set();
 
+    if(op.situacao === 'vendido'){
+        for(const id of ids){
+            const atual = vcVinculoAtual(id);
+            if(atual && atual.cv.data_inicio && op.dataVenda < atual.cv.data_inicio){
+                throw new Error(`A data da venda é anterior ao início da locação de ${vcVeiculo(id).placa} (${vcData(atual.cv.data_inicio)}).`);
+            }
+        }
+        for(const id of ids){
+            const atual = vcVinculoAtual(id);
+            if(!atual) continue;
+            await vcEncerrarVinculo(atual.cv.id, op.dataVenda);
+            afetados.add(atual.c.id);
+        }
+        await vcGravarStatusVeiculos(ids, {status: 'Vendido', data_venda: op.dataVenda, comprador: op.comprador || null});
+        await vcRecalcularTotais([...afetados]);
+        return;
+    }
+
     if(op.situacao === 'disponivel'){
+        await vcReativarVendidos(ids);
         for(const id of ids){
             const atual = vcVinculoAtual(id);
             if(!atual) continue;
@@ -464,6 +526,8 @@ async function vcAplicar(ids, op){
 
     if(!op.clienteId) throw new Error('Escolha a empresa (cliente).');
     if(!op.contrato) throw new Error('Esta empresa tem mais de um contrato aberto - escolha em qual o veículo fica.');
+
+    await vcReativarVendidos(ids);
 
     let contratoId;
     if(op.contrato === 'novo'){
@@ -548,9 +612,7 @@ function vcAbrirEdicaoConjunto(situacao){
         .map((id, i) => `<span class="badge ${atuais[i] ? 'bg-success' : 'bg-secondary'} me-1 mb-1">${vcEsc(vcDescVeiculo(vcVeiculo(id)))}${atuais[i] ? ' · ' + vcEsc(atuais[i].c.clientes?.nome ?? '') : ''}</span>`)
         .join('');
 
-    const todosDisponiveis = atuais.every(a => !a);
-    const sit = situacao || (todosDisponiveis ? 'locado' : 'locado');
-    vcEl('mvSituacao').value = sit;
+    vcEl('mvSituacao').value = situacao || 'locado';
 
     const clientes = [...new Set(atuais.filter(Boolean).map(a => a.c.cliente_id))];
     const clientePadrao = clientes.length === 1 && atuais.every(Boolean) ? clientes[0] : '';
@@ -561,6 +623,8 @@ function vcAbrirEdicaoConjunto(situacao){
     vcEl('mvInicio').value = '';
     vcEl('mvValor').value = '';
     vcEl('mvDataFim').value = vcHoje();
+    vcEl('mvDataVenda').value = vcHoje();
+    vcEl('mvComprador').value = '';
 
     vcAtualizarModalConjunto();
     vcModal('modalVeiculos').show();
@@ -568,9 +632,10 @@ function vcAbrirEdicaoConjunto(situacao){
 }
 
 function vcAtualizarModalConjunto(){
-    const locado = vcEl('mvSituacao').value === 'locado';
-    vcEl('mvBlocoLocado').classList.toggle('d-none', !locado);
-    vcEl('mvBlocoDisponivel').classList.toggle('d-none', locado);
+    const sit = vcEl('mvSituacao').value;
+    vcEl('mvBlocoLocado').classList.toggle('d-none', sit !== 'locado');
+    vcEl('mvBlocoDisponivel').classList.toggle('d-none', sit !== 'disponivel');
+    vcEl('mvBlocoVendido').classList.toggle('d-none', sit !== 'vendido');
 }
 
 function vcAtualizarContratosModal(){
@@ -586,8 +651,11 @@ async function vcSalvarConjunto(){
 
     let ok = false;
     try {
-        if(vcEl('mvSituacao').value === 'disponivel'){
+        const sit = vcEl('mvSituacao').value;
+        if(sit === 'disponivel'){
             await vcAplicar(VC.editVeiculos, {situacao: 'disponivel', dataFim: vcEl('mvDataFim').value || vcHoje()});
+        } else if(sit === 'vendido'){
+            await vcAplicar(VC.editVeiculos, {situacao: 'vendido', dataVenda: vcEl('mvDataVenda').value || vcHoje(), comprador: vcEl('mvComprador').value.trim()});
         } else {
             const diaStr = vcEl('mvDia').value;
             const valorStr = vcEl('mvValor').value;

@@ -231,6 +231,7 @@
                             <div class="card-body py-2">
                                 <div class="small text-muted">Total de Veículos</div>
                                 <div class="h4 mb-0" id="cardTotalVeiculos">0</div>
+                                <div class="small text-muted" id="cardVeiculosVendidos"></div>
                             </div>
                         </div>
                     </div>
@@ -270,6 +271,7 @@
                         <option value="">Todas as situações</option>
                         <option value="locado">Somente Locados</option>
                         <option value="disponivel">Somente Disponíveis</option>
+                        <option value="vendido">Somente Vendidos</option>
                     </select>
                 </div>
 
@@ -427,6 +429,7 @@
                         <select id="mvSituacao" class="form-select">
                             <option value="locado">Locado</option>
                             <option value="disponivel">Disponível</option>
+                            <option value="vendido">Vendido</option>
                         </select>
                     </div>
                 </div>
@@ -439,6 +442,20 @@
                         </div>
                     </div>
                     <div class="form-text">Encerra a locação dos veículos sem apagar o histórico. Os totais são recalculados.</div>
+                </div>
+
+                <div id="mvBlocoVendido" class="d-none">
+                    <div class="row g-2">
+                        <div class="col-12 col-sm-4">
+                            <label class="form-label mb-0">Data da venda</label>
+                            <input id="mvDataVenda" type="date" class="form-control">
+                        </div>
+                        <div class="col-12 col-sm-8">
+                            <label class="form-label mb-0">Comprador</label>
+                            <input id="mvComprador" type="text" class="form-control" placeholder="Comprador">
+                        </div>
+                    </div>
+                    <div class="form-text">Encerra a locação (o histórico é mantido), recalcula os totais e marca o veículo como Vendido também no cadastro de Veículos.</div>
                 </div>
 
                 <div id="mvBlocoLocado">
@@ -503,7 +520,7 @@
 
 <script src="faturamento.js?v=14"></script>
 
-<script src="veiculos-contratos.js?v=3"></script>
+<script src="veiculos-contratos.js?v=4"></script>
 
 </body>
 
