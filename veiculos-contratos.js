@@ -306,7 +306,11 @@ function vcRenderizar(){
     let lista = todas;
 
     if(filtroPlaca) lista = lista.filter(l => (l.v.placa || '').toUpperCase().includes(filtroPlaca));
-    if(filtroSituacao) lista = lista.filter(l => l.situacao === filtroSituacao);
+    // Vendidos saem da lista de faturamento (pedido do Sérgio); só aparecem
+    // no filtro "Somente Vendidos", onde dá para conferir ou desfazer a venda.
+    lista = filtroSituacao
+        ? lista.filter(l => l.situacao === filtroSituacao)
+        : lista.filter(l => !l.vendido);
 
     // A linha em edição continua visível mesmo que um filtro a esconderia.
     if(VC.editando && !lista.some(l => l.v.id === VC.editando)){
@@ -323,10 +327,10 @@ function vcRenderizar(){
 
     const locados = todas.filter(l => l.locado);
     const vendidos = todas.filter(l => l.vendido).length;
-    vcEl('cardTotalVeiculos').textContent = todas.length;
+    vcEl('cardTotalVeiculos').textContent = todas.length - vendidos;
     vcEl('cardVeiculosLocados').textContent = locados.length;
     vcEl('cardVeiculosDisponiveis').textContent = todas.filter(l => l.situacao === 'disponivel').length;
-    if(vcEl('cardVeiculosVendidos')) vcEl('cardVeiculosVendidos').textContent = vendidos ? `inclui ${vendidos} vendido(s)` : '';
+    if(vcEl('cardVeiculosVendidos')) vcEl('cardVeiculosVendidos').textContent = vendidos ? `${vendidos} vendido(s) fora da lista` : '';
     vcEl('cardValorFaturar').textContent =
         vcMoeda(locados.reduce((s, l) => s + (Number(l.atual.cv.valor) || 0), 0)) || 'R$ 0,00';
 
