@@ -431,47 +431,65 @@ function montarHtmlNotaLocacao(dados){
        qualquer impressora e no PDF. */
     *{ box-sizing:border-box; }
     body{ font-family:Arial, Helvetica, sans-serif; background:#e9ecef; margin:0; padding:24px; color:#000; }
-    .toolbar{ max-width:800px; margin:0 auto 16px; display:flex; justify-content:flex-end; gap:8px; }
+    .toolbar{ width:210mm; max-width:100%; margin:0 auto 16px; display:flex; justify-content:flex-end; gap:8px; }
     .toolbar button{ padding:9px 18px; border:1px solid #000; border-radius:6px; font-size:14px; font-weight:600; cursor:pointer; }
     .btn-imprimir{ background:#000; color:#fff; }
     .btn-fechar{ background:#fff; color:#000; }
-    .folha{ max-width:800px; margin:0 auto; background:#fff; box-shadow:0 4px 18px rgba(0,0,0,.14); padding:26px; color:#000; }
+    /* Folha A4 (210 x 297 mm): na tela mostra a página inteira; na impressão
+       ocupa exatamente uma folha. O quadro dos veículos estica para o total e
+       a assinatura ficarem no pé da página. */
+    .folha{ width:210mm; min-height:297mm; margin:0 auto; background:#fff; box-shadow:0 4px 18px rgba(0,0,0,.14); padding:14mm 14mm 12mm; color:#000; display:flex; flex-direction:column; font-size:13px; }
+    .area-itens{ flex:1; display:flex; flex-direction:column; border:1px solid #000; min-height:60mm; }
+    .area-itens table.itens{ border:0; }
     .topo{ display:flex; gap:16px; margin-bottom:18px; align-items:stretch; }
     .caixa{ border:1px solid #000; padding:12px 14px; }
     .caixa-empresa{ flex:1.15; }
     .caixa-nota{ flex:1; }
-    .logo-alugar{ font-size:26px; font-weight:800; letter-spacing:.5px; line-height:1; }
+    .logo-alugar{ font-size:30px; font-weight:800; letter-spacing:.5px; line-height:1; }
     .logo-sub{ font-size:10px; letter-spacing:3px; margin-bottom:8px; }
-    .caixa-empresa div.linha{ font-size:11px; line-height:1.55; }
+    .caixa-empresa div.linha{ font-size:12px; line-height:1.6; }
     .nota-titulo{ display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:10px; gap:8px; }
-    .nota-titulo h1{ font-size:18px; margin:0; letter-spacing:.3px; }
-    .nota-numero{ border:1px solid #000; font-size:12px; font-weight:700; padding:3px 9px; white-space:nowrap; }
-    .nota-linha{ font-size:11px; margin-top:7px; }
+    .nota-titulo h1{ font-size:20px; margin:0; letter-spacing:.3px; }
+    .nota-numero{ border:1px solid #000; font-size:13px; font-weight:700; padding:3px 9px; white-space:nowrap; }
+    .nota-linha{ font-size:12px; margin-top:8px; }
     .nota-linha b{ font-weight:700; }
-    .barra{ border:1px solid #000; font-size:12px; font-weight:700; padding:6px 14px; letter-spacing:.5px; }
-    .box-dest{ border:1px solid #000; border-top:0; padding:10px 14px 12px; margin-bottom:18px; font-size:12px; }
-    .dest-linha{ display:flex; gap:24px; padding:3px 0; flex-wrap:wrap; }
+    .barra{ border:1px solid #000; font-size:13px; font-weight:700; padding:7px 14px; letter-spacing:.5px; }
+    .box-dest{ border:1px solid #000; border-top:0; padding:10px 14px 12px; margin-bottom:18px; font-size:13px; }
+    .dest-linha{ display:flex; gap:24px; padding:4px 0; flex-wrap:wrap; }
     .dest-linha > span{ flex:1; min-width:160px; }
     .dest-linha b{ font-weight:700; }
-    table.itens{ width:100%; border-collapse:collapse; font-size:12px; margin-bottom:0; border:1px solid #000; }
-    table.itens thead th{ padding:7px 14px; text-align:left; font-size:12px; letter-spacing:.3px; border-bottom:1px solid #000; }
+    table.itens{ width:100%; border-collapse:collapse; font-size:13px; margin-bottom:0; border:1px solid #000; }
+    table.itens thead th{ padding:8px 14px; text-align:left; font-size:13px; letter-spacing:.3px; border-bottom:1px solid #000; }
     table.itens thead th.valor{ text-align:right; width:130px; }
-    table.itens td{ padding:6px 14px; border-bottom:1px solid #000; }
+    table.itens td{ padding:7px 14px; border-bottom:1px solid #000; }
     table.itens td.valor{ text-align:right; white-space:nowrap; }
     .subcab td{ font-weight:700; }
-    .linha-recibo{ text-align:center; font-size:11px; padding:9px; border:1px solid #000; border-top:0; }
-    .barra-total{ display:flex; border:1px solid #000; border-top:0; font-weight:700; font-size:12px; }
+    .linha-recibo{ text-align:center; font-size:12px; padding:9px; border:1px solid #000; border-top:0; }
+    .barra-total{ display:flex; border:1px solid #000; border-top:0; font-weight:700; font-size:14px; }
     .barra-total > div{ padding:9px 14px; }
     .barra-total .rotulo{ flex:1; }
     .barra-total .tag, .barra-total .val{ border-left:1px solid #000; }
     .barra-total .val{ min-width:140px; text-align:right; }
-    .rodape-fiscal{ text-align:center; font-size:10px; font-style:italic; padding:7px; border:1px solid #000; border-top:0; margin-bottom:18px; }
+    .rodape-fiscal{ text-align:center; font-size:11px; font-style:italic; padding:7px; border:1px solid #000; border-top:0; margin-bottom:18px; }
     .rodape{ display:flex; gap:0; border:1px solid #000; }
-    .rodape-selo{ border-right:1px solid #000; display:flex; align-items:center; justify-content:center; font-weight:700; font-size:12px; text-align:center; width:140px; padding:12px; }
-    .rodape-texto{ flex:1; padding:14px 16px; font-size:11px; line-height:1.6; }
-    .assinaturas{ display:flex; gap:40px; margin-top:26px; }
+    .rodape-selo{ border-right:1px solid #000; display:flex; align-items:center; justify-content:center; font-weight:700; font-size:13px; text-align:center; width:150px; padding:12px; }
+    .rodape-texto{ flex:1; padding:14px 16px; font-size:12px; line-height:1.6; }
+    .assinaturas{ display:flex; gap:40px; margin-top:34px; }
     .assinaturas .campo{ flex:1; border-top:1px solid #000; text-align:center; font-size:10px; padding-top:4px; letter-spacing:.5px; }
     [contenteditable="true"]:hover, [contenteditable="true"]:focus{ outline:1px dashed #000; }
+    /* Muitos veículos: o script no fim da página aperta as linhas (compacta,
+       depois compacta2) e, só se ainda não couber, reduz a escala - a nota
+       sempre cabe numa folha A4. */
+    .folha.compacta .topo{ margin-bottom:12px; }
+    .folha.compacta .box-dest{ margin-bottom:12px; padding:6px 14px 8px; }
+    .folha.compacta .dest-linha{ padding:2px 0; }
+    .folha.compacta table.itens td{ padding:3px 14px; font-size:12px; }
+    .folha.compacta .rodape-fiscal{ margin-bottom:12px; }
+    .folha.compacta .assinaturas{ margin-top:22px; }
+    .folha.compacta2{ padding:10mm 12mm 9mm; }
+    .folha.compacta2 table.itens td{ padding:2px 14px; font-size:11px; }
+    .folha.compacta2 .caixa{ padding:8px 12px; }
+    .folha.compacta2 .rodape-texto{ padding:10px 14px; }
     /* Margem zero na página faz o Chrome/Edge NÃO imprimir os cabeçalhos e
        rodapés automáticos (data/hora, título, about:blank, nº da página),
        também no "Salvar como PDF". A margem de verdade fica no padding da
@@ -480,7 +498,8 @@ function montarHtmlNotaLocacao(dados){
     @media print{
         html, body{ background:#fff; padding:0; margin:0; }
         .toolbar{ display:none; }
-        .folha{ box-shadow:none; max-width:none; margin:0; padding:14mm 15mm; }
+        /* 296mm (e não 297) evita uma 2ª página em branco por arredondamento. */
+        .folha{ box-shadow:none; margin:0; width:210mm; min-height:296mm; }
         [contenteditable="true"]:hover, [contenteditable="true"]:focus{ outline:none; }
     }
 </style>
@@ -534,6 +553,7 @@ function montarHtmlNotaLocacao(dados){
             </div>
         </div>
 
+        <div class="area-itens">
         <table class="itens">
             <thead>
                 <tr><th>DISCRIMINAÇÃO</th><th class="valor">VALOR</th></tr>
@@ -543,6 +563,7 @@ function montarHtmlNotaLocacao(dados){
                 ${linhasVeiculos}
             </tbody>
         </table>
+        </div>
         <div class="linha-recibo">Nota/Recibo de simples repasse de valores</div>
         <div class="barra-total">
             <div class="rotulo">NÃO TEM VALOR COMO RECIBO</div>
@@ -563,6 +584,42 @@ function montarHtmlNotaLocacao(dados){
         </div>
 
     </div>
+
+<script>
+(function(){
+    function enquadrar(){
+        var f = document.querySelector('.folha');
+        if(!f) return;
+        f.classList.remove('compacta', 'compacta2');
+        f.style.zoom = '';
+        var limite = f.getBoundingClientRect().width * 297 / 210 - 4; // altura de uma A4
+        function altura(){
+            f.style.minHeight = '0';
+            var a = f.getBoundingClientRect().height;
+            f.style.minHeight = '';
+            return a;
+        }
+        if(altura() > limite) f.classList.add('compacta');
+        if(altura() > limite) f.classList.add('compacta2');
+        // Último recurso: reduz a escala até caber (medindo de novo a cada passo).
+        var zoom = 1;
+        for(var i = 0; i < 8 && altura() > limite; i++){
+            f.style.minHeight = '0';
+            var h = f.getBoundingClientRect().height;
+            f.style.minHeight = '';
+            zoom = zoom * (limite / h) * 0.99;
+            f.style.zoom = String(zoom);
+            f.style.minHeight = '0';
+            if(f.getBoundingClientRect().height <= limite){ f.style.minHeight = ''; break; }
+            f.style.minHeight = '';
+        }
+    }
+    window.addEventListener('load', enquadrar);
+    window.addEventListener('beforeprint', enquadrar);
+    document.addEventListener('input', function(){ setTimeout(enquadrar, 0); });
+    enquadrar();
+})();
+</script>
 
 </body>
 </html>`;
