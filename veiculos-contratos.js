@@ -30,6 +30,7 @@ const VC = {
     contratos: [],
     vinculos: [],
     selecionados: new Set(),
+    placasComNotaNoMes: new Set(), // placas com Nota de Locação lançada em Faturamento no mês atual
     editando: null,          // id do veículo em edição na linha
     editVeiculos: [],        // ids no modal de edição em conjunto
     salvando: false
@@ -103,6 +104,23 @@ function vcFmtDia(d){ return d != null ? `Dia ${String(d).padStart(2, '0')}` : '
 // veículo (gravado em veiculos.ultima_nota_* por gerarNotaLocacao()), com a
 // data de emissão e o mês de referência embaixo.
 const VC_MESES = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+// Alerta vermelho na placa (pedido 2026-12-04): veículo Locado sem Nota de
+// Locação EMITIDA no mês atual (pela Última Nota do veículo ou por um
+// lançamento de locação em Faturamento com a placa, datado neste mês).
+function vcPlacaNorm(p){ return String(p || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase(); }
+
+function vcSemNotaNoMes(v, locado, vendido){
+    if(!locado || vendido) return false;
+    const mes = vcHoje().slice(0, 7);
+    if(v.ultima_nota_emissao && String(v.ultima_nota_emissao).slice(0, 7) === mes) return false;
+    return !VC.placasComNotaNoMes.has(vcPlacaNorm(v.placa));
+}
+
+function vcMesAtualLabel(){
+    const [a, m] = vcHoje().slice(0, 7).split('-').map(Number);
+    return `${VC_MESES[m - 1]}/${a}`;
+}
+
 function vcFmtUltimaNota(v){
     if(!v?.ultima_nota_numero) return '';
     let detalhe = vcData(v.ultima_nota_emissao);
@@ -152,11 +170,12 @@ function vcModal(id){ return bootstrap.Modal.getOrCreateInstance(vcEl(id)); }
 
 async function vcCarregar(){
 
-    const [rv, rc, rk, rl] = await Promise.all([
+    const [rv, rc, rk, rl, rf] = await Promise.all([
         supabaseClient.from('veiculos').select('id, placa, fabricante, modelo, status, comprador, data_venda, ultima_nota_numero, ultima_nota_emissao, ultima_nota_mes').order('placa'),
         supabaseClient.from('clientes').select('id, nome, cpf_cnpj').order('nome'),
         supabaseClient.from('contratos').select('id, cliente_id, data_inicial, data_final, dia_vencimento, valor, clientes(nome, cpf_cnpj)').order('id'),
-        supabaseClient.from('contratos_veiculos').select('id, contrato_id, veiculo_id, valor, dia_vencimento, data_inicio, data_fim').order('id')
+        supabaseClient.from('contratos_veiculos').select('id, contrato_id, veiculo_id, valor, dia_vencimento, data_inicio, data_fim').order('id'),
+        supabaseClient.from('faturamento').select('placas, tipo_nota, data').gte('data', vcHoje().slice(0, 7) + '-01')
     ]);
 
     const erro = rv.error || rc.error || rk.error || rl.error;
@@ -171,6 +190,14 @@ async function vcCarregar(){
     VC.clientes = rc.data || [];
     VC.contratos = rk.data || [];
     VC.vinculos = rl.data || [];
+
+    // Notas de Locação do mês atual lançadas em Faturamento (para o alerta
+    // vermelho na placa). Se a consulta falhar, vale só veiculos.ultima_nota_*.
+    VC.placasComNotaNoMes = new Set();
+    (rf.error ? [] : rf.data || [])
+        .filter(f => (f.tipo_nota || 'locacao') === 'locacao')
+        .forEach(f => String(f.placas || '').split(',').map(p => vcPlacaNorm(p)).filter(Boolean)
+            .forEach(p => VC.placasComNotaNoMes.add(p)));
 
     VC.selecionados.forEach(id => { if(!vcVeiculo(id)) VC.selecionados.delete(id); });
 
@@ -243,7 +270,9 @@ function vcLinhaLeitura({v, atual, locado, vendido}){
     return `
         <tr>
             <td class="no-print"><input type="checkbox" class="form-check-input vc-check" data-id="${v.id}" ${marcado} onchange="vcAlternarSelecao(${v.id}, this.checked)" aria-label="Selecionar ${vcEsc(v.placa)}"></td>
-            <td>${vcEsc(v.placa)}</td>
+            <td class="text-nowrap">${vcSemNotaNoMes(v, locado, vendido)
+                ? `<span class="text-danger fw-bold" title="Sem nota de locação emitida em ${vcMesAtualLabel()}"><i class="bi bi-exclamation-triangle-fill"></i> ${vcEsc(v.placa)}</span>`
+                : vcEsc(v.placa)}</td>
             <td>${vcEsc(veiculoDesc)}</td>
             <td>${situacao}</td>
             <td>${c ? vcEsc(c.clientes?.nome ?? '') : infoVenda}</td>
