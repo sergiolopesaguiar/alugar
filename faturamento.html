@@ -206,6 +206,10 @@
                         <i class="bi bi-file-earmark-text"></i> Gerar Nota de Locação
                     </button>
 
+                    <button type="button" class="btn btn-outline-primary" onclick="nsAbrir()" title="Gerar Nota de Serviço de um veículo">
+                        <i class="bi bi-tools"></i> Nota de Serviço
+                    </button>
+
                 </div>
 
             </div>
@@ -495,6 +499,55 @@
     </div>
 </div>
 
+<!-- Nota de Serviço: descrições e valores dos serviços de um veículo -->
+<div class="modal fade" id="modalNotaServico" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title"><i class="bi bi-tools"></i> Gerar Nota de Serviço</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
+            </div>
+            <div class="modal-body">
+                <div class="row g-2 mb-3">
+                    <div class="col-12 col-md-6">
+                        <label class="form-label mb-0">Veículo</label>
+                        <select id="nsVeiculo" class="form-select"></select>
+                    </div>
+                    <div class="col-12 col-md-6">
+                        <label class="form-label mb-0">Destinatário (cliente)</label>
+                        <select id="nsCliente" class="form-select"></select>
+                    </div>
+                    <div class="col-6 col-md-4">
+                        <label class="form-label mb-0">Data de emissão</label>
+                        <input id="nsDataEmissao" type="date" class="form-control">
+                    </div>
+                    <div class="col-6 col-md-4">
+                        <label class="form-label mb-0">Vencimento</label>
+                        <input id="nsVencimento" type="date" class="form-control">
+                    </div>
+                    <div class="col-12 col-md-4">
+                        <label class="form-label mb-0">Número da nota</label>
+                        <input id="nsNumero" type="text" class="form-control" placeholder="Nº da nota">
+                    </div>
+                </div>
+
+                <label class="form-label mb-1 fw-semibold">Serviços</label>
+                <div id="nsItens"></div>
+                <div class="d-flex justify-content-between align-items-center">
+                    <button type="button" class="btn btn-sm btn-outline-primary" onclick="nsAdicionarItem()"><i class="bi bi-plus-lg"></i> Adicionar serviço</button>
+                    <div>Total: <strong id="nsTotal">R$ 0,00</strong></div>
+                </div>
+
+                <div id="nsErro" class="alert alert-danger mt-3 mb-0 d-none"></div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+                <button type="button" class="btn btn-primary" onclick="nsGerar()"><i class="bi bi-file-earmark-text"></i> Gerar Nota de Serviço</button>
+            </div>
+        </div>
+    </div>
+</div>
+
 <div id="statusBar" class="status-bar d-none no-print">
     Usuário logado: <strong id="statusBarUsuario"></strong>
 </div>
@@ -519,9 +572,9 @@
 
 <script src="auth.js?v=3"></script>
 
-<script src="faturamento.js?v=15"></script>
+<script src="faturamento.js?v=16"></script>
 
-<script src="veiculos-contratos.js?v=5"></script>
+<script src="veiculos-contratos.js?v=6"></script>
 
 </body>
 

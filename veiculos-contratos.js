@@ -252,7 +252,10 @@ function vcLinhaLeitura({v, atual, locado, vendido}){
             <td class="text-nowrap">${vcData(atual?.cv.data_inicio || c?.data_inicial)}</td>
             <td>${c ? '#' + c.id : ''}</td>
             <td class="text-nowrap">${valor}</td>
-            <td class="no-print"><button class="btn btn-sm btn-outline-primary" title="Editar ${vcEsc(v.placa)}" onclick="vcEditarLinha(${v.id})"><i class="bi bi-pencil-square"></i></button></td>
+            <td class="no-print text-nowrap">
+                <button class="btn btn-sm btn-outline-primary" title="Editar ${vcEsc(v.placa)}" onclick="vcEditarLinha(${v.id})"><i class="bi bi-pencil-square"></i></button>
+                ${vendido ? '' : `<button class="btn btn-sm btn-outline-secondary" title="Nota de Serviço - ${vcEsc(v.placa)}" onclick="nsAbrir(${v.id})"><i class="bi bi-tools"></i></button>`}
+            </td>
         </tr>`;
 }
 
@@ -784,6 +787,159 @@ function vcDadosNotaPorPlacas(mesRef){
     };
 }
 
+// ---------------------------------------------------------------- nota de serviço
+
+// Nota de Serviço (pedido do Sérgio, 2026-12-04): ícone ao lado de "Gerar
+// Nota de Locação" e em cada veículo. Abre um formulário com o veículo, o
+// destinatário (vem do contrato atual do veículo, pode trocar), datas,
+// número e os serviços (descrição + valor). Gera a nota no mesmo layout
+// (montarHtmlNotaLocacao com tipo 'servico', subtítulo "SERVIÇO VEÍCULO
+// <placa>") e salva o lançamento em Faturamento (tipo_nota 'servico').
+
+let nsItens = [];
+
+function nsAbrir(veiculoId){
+    vcErro('nsErro', '');
+    let opcoes = '<option value="">Selecione o veículo...</option>';
+    vcLinhas().filter(l => !l.vendido).forEach(l => {
+        const desc = [l.v.fabricante, l.v.modelo].filter(Boolean).join(' ');
+        const cli = l.atual?.c.clientes?.nome;
+        opcoes += `<option value="${l.v.id}">${vcEsc(l.v.placa)}${desc ? ' - ' + vcEsc(desc) : ''}${cli ? ' (' + vcEsc(cli) + ')' : ''}</option>`;
+    });
+    vcEl('nsVeiculo').innerHTML = opcoes;
+    let id = veiculoId ? Number(veiculoId) : null;
+    if(!id && VC.selecionados.size === 1) id = [...VC.selecionados][0];
+    vcEl('nsVeiculo').value = id ? String(id) : '';
+    vcEl('nsCliente').innerHTML = vcOpcoesClientes('');
+    vcEl('nsDataEmissao').value = vcHoje();
+    vcEl('nsVencimento').value = '';
+    vcEl('nsNumero').value = '';
+    nsItens = [{descricao: '', valor: null}];
+    nsVeiculoMudou();
+    nsRenderItens();
+    vcModal('modalNotaServico').show();
+}
+
+// Ao escolher o veículo, o destinatário vem do contrato atual dele.
+function nsVeiculoMudou(){
+    const atual = vcVinculoAtual(vcEl('nsVeiculo').value);
+    if(atual) vcEl('nsCliente').value = String(atual.c.cliente_id);
+}
+
+function nsRenderItens(){
+    vcEl('nsItens').innerHTML = nsItens.map((it, i) => `
+        <div class="d-flex gap-2 mb-2">
+            <input type="text" class="form-control" placeholder="Descrição do serviço" value="${vcEsc(it.descricao)}" oninput="nsAlterarItem(${i}, 'descricao', this.value)">
+            <input type="number" step="0.01" min="0" class="form-control" style="max-width:150px" placeholder="Valor" value="${it.valor ?? ''}" oninput="nsAlterarItem(${i}, 'valor', this.value)">
+            <button type="button" class="btn btn-outline-danger" title="Remover" onclick="nsRemoverItem(${i})" ${nsItens.length === 1 ? 'disabled' : ''}><i class="bi bi-x-lg"></i></button>
+        </div>`).join('');
+    nsAtualizarTotal();
+}
+
+function nsAtualizarTotal(){
+    const total = nsItens.reduce((s, it) => s + (Number(it.valor) || 0), 0);
+    vcEl('nsTotal').textContent = vcMoeda(total) || 'R$ 0,00';
+}
+
+function nsAlterarItem(i, campo, valor){
+    nsItens[i][campo] = campo === 'valor' ? (valor === '' ? null : Number(valor)) : valor;
+    if(campo === 'valor') nsAtualizarTotal();
+}
+
+function nsAdicionarItem(){
+    nsItens.push({descricao: '', valor: null});
+    nsRenderItens();
+    const campos = vcEl('nsItens').querySelectorAll('input[type=text]');
+    campos[campos.length - 1]?.focus();
+}
+
+function nsRemoverItem(i){
+    if(nsItens.length <= 1) return;
+    nsItens.splice(i, 1);
+    nsRenderItens();
+}
+
+async function nsGerar(){
+
+    vcErro('nsErro', '');
+
+    const veiculoId = Number(vcEl('nsVeiculo').value);
+    const clienteId = Number(vcEl('nsCliente').value);
+    const itens = nsItens
+        .map(it => ({descricao: (it.descricao || '').trim(), valor: it.valor === null || it.valor === '' ? null : Number(it.valor)}))
+        .filter(it => it.descricao || it.valor !== null);
+
+    if(!veiculoId){ vcErro('nsErro', 'Selecione o veículo.'); return; }
+    if(!clienteId){ vcErro('nsErro', 'Selecione o destinatário (cliente).'); return; }
+    if(itens.length === 0){ vcErro('nsErro', 'Informe pelo menos um serviço com descrição e valor.'); return; }
+    const invalido = itens.find(it => !it.descricao || it.valor === null || isNaN(it.valor) || it.valor < 0);
+    if(invalido){ vcErro('nsErro', 'Cada serviço precisa de descrição e valor (maior ou igual a zero).'); return; }
+
+    // Abre a aba já no clique (antes de esperar o banco), para o navegador
+    // não bloquear como pop-up.
+    const janela = window.open('', '_blank');
+    if(!janela){ vcErro('nsErro', 'O navegador bloqueou a nova aba. Permita pop-ups para este site e tente de novo.'); return; }
+
+    try {
+        const {data: cliente, error} = await supabaseClient
+            .from('clientes')
+            .select('nome, cpf_cnpj, cep, logradouro, numero_endereco, bairro, uf, cidade')
+            .eq('id', clienteId)
+            .single();
+        if(error) throw new Error(error.message);
+
+        const v = vcVeiculo(veiculoId);
+        const atual = vcVinculoAtual(veiculoId);
+        const contratoId = atual && atual.c.cliente_id === clienteId ? atual.c.id : null;
+        const total = Math.round(itens.reduce((s, it) => s + it.valor, 0) * 100) / 100;
+        const dataEmissaoIso = vcEl('nsDataEmissao').value || vcHoje();
+        const vencimentoIso = vcEl('nsVencimento').value || '';
+        const numero = vcEl('nsNumero').value.trim();
+        const fmt = n => n.toLocaleString('pt-BR', {style: 'currency', currency: 'BRL'});
+
+        const html = montarHtmlNotaLocacao({
+            tipo: 'servico',
+            numero,
+            placa: v.placa || '',
+            modelo: v.modelo || '',
+            dataEmissaoFmt: vcData(dataEmissaoIso),
+            vencimentoFmt: vcData(vencimentoIso),
+            nomeCliente: cliente.nome || '',
+            endereco: typeof formatarEnderecoCliente === 'function' ? formatarEnderecoCliente(cliente) : '',
+            cep: cliente.cep || '',
+            cidade: cliente.cidade || '',
+            uf: cliente.uf || '',
+            cnpj: cliente.cpf_cnpj || '',
+            linhas: itens.map(it => ({descricao: it.descricao, valorFmt: fmt(it.valor)})),
+            totalFmt: fmt(total)
+        });
+        janela.document.write(html);
+        janela.document.close();
+
+        vcModal('modalNotaServico').hide();
+
+        try {
+            await salvarLancamentoDaNota({
+                tipo: 'servico',
+                data: dataEmissaoIso,
+                contratoId,
+                clienteId,
+                total,
+                numero,
+                mes: dataEmissaoIso.slice(0, 7),
+                vencimento: vencimentoIso,
+                placas: v.placa || ''
+            });
+        } catch(e){
+            alert('A nota de serviço foi gerada, mas não foi possível salvá-la em Faturamento: ' + e.message);
+        }
+    } catch(e){
+        janela.close();
+        vcErro('nsErro', 'Erro ao gerar a nota de serviço: ' + e.message);
+    }
+
+}
+
 // ---------------------------------------------------------------- inicialização
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -794,6 +950,7 @@ document.addEventListener('DOMContentLoaded', () => {
     vcEl('mvCliente')?.addEventListener('change', vcAtualizarContratosModal);
     vcEl('notaModoContrato')?.addEventListener('change', vcAlternarModoNota);
     vcEl('notaModoPlacas')?.addEventListener('change', vcAlternarModoNota);
+    vcEl('nsVeiculo')?.addEventListener('change', nsVeiculoMudou);
 });
 
 vcCarregar();

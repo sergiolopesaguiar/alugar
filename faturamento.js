@@ -76,7 +76,7 @@ function escFat(s){
 // Coluna "Nota" da lista de lançamentos: preenchida quando o lançamento foi
 // criado por "Gerar Nota de Locação" (número, mês de referência e placas).
 function celulaNotaFaturamento(f){
-    if(!f.numero_nota) return '';
+    if(!f.numero_nota) return f.tipo_nota === 'servico' ? `<span title="${escFat(f.placas || '')}">Serviço</span>` : '';
     let ref = '';
     if(f.mes_referencia){
         const [a, m] = f.mes_referencia.split('-').map(Number);
@@ -84,7 +84,7 @@ function celulaNotaFaturamento(f){
     }
     const venc = f.vencimento ? 'venc. ' + new Date(f.vencimento + 'T00:00:00').toLocaleDateString('pt-BR') : '';
     const detalhe = [ref, venc].filter(Boolean).join(' · ');
-    return `<span title="${escFat(f.placas || '')}">Nº ${escFat(f.numero_nota)}</span>` +
+    return `<span title="${escFat(f.placas || '')}">${f.tipo_nota === 'servico' ? 'Serviço ' : ''}Nº ${escFat(f.numero_nota)}</span>` +
         (detalhe ? `<div class="small text-muted">${detalhe}</div>` : '');
 }
 
@@ -92,7 +92,7 @@ async function carregar(){
 
     const {data, error} = await supabaseClient
         .from('faturamento')
-        .select('*, contratos(id, valor, clientes(nome, cpf_cnpj))')
+        .select('*, contratos(id, valor, clientes(nome, cpf_cnpj)), clientes(nome, cpf_cnpj)')
         .order('id');
 
     if(error){
@@ -104,7 +104,7 @@ async function carregar(){
 
     data.forEach(f => {
 
-        const cliente = f.contratos?.clientes?.nome ?? '';
+        const cliente = f.contratos?.clientes?.nome ?? f.clientes?.nome ?? '';
         const dataFmt = f.data ? new Date(f.data + 'T00:00:00').toLocaleDateString('pt-BR') : '';
         const valor = f.valor != null ? Number(f.valor).toLocaleString('pt-BR', {style:'currency', currency:'BRL'}) : '';
 
@@ -430,21 +430,34 @@ function formatarEnderecoCliente(cliente){
 
 }
 
+// Monta a nota (mesmo layout preto/A4) para dois tipos:
+//  - dados.tipo 'locacao' (padrão): linhas = veículos {placa, modelo, valorFmt}
+//  - dados.tipo 'servico' (Nota de Serviço, pedido do Sérgio 2026-12-04):
+//    linhas = serviços {descricao, valorFmt}, com o subtítulo
+//    "SERVIÇO VEÍCULO <placa>" (dados.placa / dados.modelo).
 function montarHtmlNotaLocacao(dados){
+
+    const servico = dados.tipo === 'servico';
+    const tituloNota = servico ? 'NOTA DE SERVIÇO' : 'NOTA DE LOCAÇÃO';
+    const escNota = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
     const linhasVeiculos = dados.linhas.map(l => `
         <tr>
-            <td contenteditable="true">${l.placa}${l.modelo ? ' - ' + l.modelo : ''}</td>
+            <td contenteditable="true">${servico ? escNota(l.descricao) : l.placa + (l.modelo ? ' - ' + l.modelo : '')}</td>
             <td class="valor" contenteditable="true">${l.valorFmt}</td>
         </tr>
     `).join('');
+
+    const subtitulo = servico
+        ? `SERVIÇO VEÍCULO ${escNota(dados.placa)}${dados.modelo ? ' - ' + escNota(dados.modelo) : ''}`
+        : `LOCAÇÃO DE VEÍCULOS - MÊS DE ${dados.mesRefLabel}`;
 
     return `<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Nota de Locação Nº ${dados.numero}</title>
+<title>${servico ? 'Nota de Serviço' : 'Nota de Locação'} Nº ${dados.numero}</title>
 <style>
     /* Nota de Locação - somente PRETO (pedido do Sérgio, 2026-12-03): sem
        fundos coloridos, só texto e linhas pretas, para sair igual em
@@ -544,10 +557,10 @@ function montarHtmlNotaLocacao(dados){
             </div>
             <div class="caixa caixa-nota">
                 <div class="nota-titulo">
-                    <h1>NOTA DE LOCAÇÃO</h1>
+                    <h1>${tituloNota}</h1>
                     <span class="nota-numero">Nº ${dados.numero}</span>
                 </div>
-                <div class="nota-linha"><b>NATUREZA DA OPERAÇÃO:</b> LOCAÇÃO DE VEÍCULOS</div>
+                <div class="nota-linha"><b>NATUREZA DA OPERAÇÃO:</b> ${servico ? 'PRESTAÇÃO DE SERVIÇOS' : 'LOCAÇÃO DE VEÍCULOS'}</div>
                 <div class="nota-linha"><b>DATA DA EMISSÃO:</b> ${dados.dataEmissaoFmt}</div>
             </div>
         </div>
@@ -579,7 +592,7 @@ function montarHtmlNotaLocacao(dados){
                 <tr><th>DISCRIMINAÇÃO</th><th class="valor">VALOR</th></tr>
             </thead>
             <tbody>
-                <tr class="subcab"><td colspan="2">LOCAÇÃO DE VEÍCULOS - MÊS DE ${dados.mesRefLabel}</td></tr>
+                <tr class="subcab"><td colspan="2">${subtitulo}</td></tr>
                 ${linhasVeiculos}
             </tbody>
         </table>
@@ -590,12 +603,16 @@ function montarHtmlNotaLocacao(dados){
             <div class="tag">VALOR TOTAL</div>
             <div class="val">${dados.totalFmt}</div>
         </div>
-        <div class="rodape-fiscal">NÃO TRIBUTADA POR ISS CONFORME LEI COMPLEMENTAR Nº 116 DE 31 DE JULHO DE 2003</div>
+        ${servico
+            ? '<div style="margin-bottom:18px"></div>'
+            : '<div class="rodape-fiscal">NÃO TRIBUTADA POR ISS CONFORME LEI COMPLEMENTAR Nº 116 DE 31 DE JULHO DE 2003</div>'}
 
         <div class="rodape">
-            <div class="rodape-selo">NOTA DE<br>LOCAÇÃO</div>
+            <div class="rodape-selo">NOTA DE<br>${servico ? 'SERVIÇO' : 'LOCAÇÃO'}</div>
             <div class="rodape-texto">
-                <div contenteditable="true">RECEBEMOS DA ALUGAR LOCADORA DE AUTOMÓVEIS LTDA, A NOTA DE LOCAÇÃO AO LADO NUMERADA, CORRESPONDENTE À LOCAÇÃO DE VEÍCULOS.</div>
+                <div contenteditable="true">${servico
+                    ? `RECEBEMOS DA ALUGAR LOCADORA DE AUTOMÓVEIS LTDA, A NOTA DE SERVIÇO AO LADO NUMERADA, CORRESPONDENTE AOS SERVIÇOS NO VEÍCULO ${escNota(dados.placa)}.`
+                    : 'RECEBEMOS DA ALUGAR LOCADORA DE AUTOMÓVEIS LTDA, A NOTA DE LOCAÇÃO AO LADO NUMERADA, CORRESPONDENTE À LOCAÇÃO DE VEÍCULOS.'}</div>
                 <div class="assinaturas">
                     <div class="campo">DATA</div>
                     <div class="campo">ASSINATURA</div>
@@ -784,6 +801,7 @@ async function gerarNotaLocacao(){
     // existente em vez de duplicar.
     try {
         await salvarLancamentoDaNota({
+            tipo: 'locacao',
             data: dataEmissaoIso,
             contratoId,
             total,
@@ -810,23 +828,34 @@ async function gerarNotaLocacao(){
 
 async function salvarLancamentoDaNota(d){
 
+    // tipo 'locacao' | 'servico'. Mesmo número + mesmo tipo = atualiza o
+    // lançamento existente (não duplica). Nota de Serviço pode não ter
+    // contrato (veículo disponível): aí grava só o cliente (cliente_id).
+    const tipo = d.tipo || 'locacao';
+    const numero = d.numero != null && String(d.numero).trim() !== '' ? String(d.numero).trim() : null;
     const dados = {
         data: d.data || null,
-        id_contrato: Number(d.contratoId),
+        id_contrato: d.contratoId ? Number(d.contratoId) : null,
+        cliente_id: d.clienteId ? Number(d.clienteId) : null,
         valor: Math.round(Number(d.total || 0) * 100) / 100,
-        numero_nota: String(d.numero),
+        numero_nota: numero,
+        tipo_nota: tipo,
         mes_referencia: d.mes || null,
         vencimento: d.vencimento || null,
         placas: d.placas || null
     };
 
-    const {data: existentes, error: erroBusca} = await supabaseClient
-        .from('faturamento')
-        .select('id')
-        .eq('numero_nota', dados.numero_nota)
-        .order('id');
-
-    if(erroBusca) throw new Error(erroBusca.message);
+    let existentes = [];
+    if(numero){
+        const busca = await supabaseClient
+            .from('faturamento')
+            .select('id')
+            .eq('numero_nota', numero)
+            .eq('tipo_nota', tipo)
+            .order('id');
+        if(busca.error) throw new Error(busca.error.message);
+        existentes = busca.data || [];
+    }
 
     let error;
     if(existentes && existentes.length > 0){
