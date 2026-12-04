@@ -69,6 +69,25 @@ function preencherValorDoContrato(){
 
 }
 
+function escFat(s){
+    return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+// Coluna "Nota" da lista de lançamentos: preenchida quando o lançamento foi
+// criado por "Gerar Nota de Locação" (número, mês de referência e placas).
+function celulaNotaFaturamento(f){
+    if(!f.numero_nota) return '';
+    let ref = '';
+    if(f.mes_referencia){
+        const [a, m] = f.mes_referencia.split('-').map(Number);
+        if(a && m) ref = `ref. ${['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'][m - 1]}/${a}`;
+    }
+    const venc = f.vencimento ? 'venc. ' + new Date(f.vencimento + 'T00:00:00').toLocaleDateString('pt-BR') : '';
+    const detalhe = [ref, venc].filter(Boolean).join(' · ');
+    return `<span title="${escFat(f.placas || '')}">Nº ${escFat(f.numero_nota)}</span>` +
+        (detalhe ? `<div class="small text-muted">${detalhe}</div>` : '');
+}
+
 async function carregar(){
 
     const {data, error} = await supabaseClient
@@ -93,6 +112,7 @@ async function carregar(){
         <tr>
             <td>${f.id}</td>
             <td>${dataFmt}</td>
+            <td class="text-nowrap">${celulaNotaFaturamento(f)}</td>
             <td>${f.id_contrato ? '#' + f.id_contrato : ''}</td>
             <td>${cliente}</td>
             <td>${valor}</td>
@@ -759,6 +779,23 @@ async function gerarNotaLocacao(){
     janela.document.write(html);
     janela.document.close();
 
+    // Salva a nota como lançamento em Financeiro > Faturamento (pedido do
+    // Sérgio). Gerar de novo o mesmo número de nota atualiza o lançamento
+    // existente em vez de duplicar.
+    try {
+        await salvarLancamentoDaNota({
+            data: dataEmissaoIso,
+            contratoId,
+            total,
+            numero,
+            mes: mesRefValor,
+            vencimento: vencimentoIso,
+            placas: linhas.map(l => l.placa).filter(Boolean).join(', ')
+        });
+    } catch(e){
+        alert('A nota foi gerada, mas não foi possível salvá-la em Faturamento: ' + e.message);
+    }
+
     // Registra esta nota como a "Última Nota" de cada veículo dela (coluna
     // na tabela Veículos e Contratos).
     if(typeof vcRegistrarUltimaNota === 'function'){
@@ -768,6 +805,38 @@ async function gerarNotaLocacao(){
             alert('A nota foi gerada, mas não foi possível registrar a última nota nos veículos: ' + e.message);
         }
     }
+
+}
+
+async function salvarLancamentoDaNota(d){
+
+    const dados = {
+        data: d.data || null,
+        id_contrato: Number(d.contratoId),
+        valor: Math.round(Number(d.total || 0) * 100) / 100,
+        numero_nota: String(d.numero),
+        mes_referencia: d.mes || null,
+        vencimento: d.vencimento || null,
+        placas: d.placas || null
+    };
+
+    const {data: existentes, error: erroBusca} = await supabaseClient
+        .from('faturamento')
+        .select('id')
+        .eq('numero_nota', dados.numero_nota)
+        .order('id');
+
+    if(erroBusca) throw new Error(erroBusca.message);
+
+    let error;
+    if(existentes && existentes.length > 0){
+        ({error} = await supabaseClient.from('faturamento').update(dados).eq('id', existentes[0].id));
+    } else {
+        ({error} = await supabaseClient.from('faturamento').insert(dados));
+    }
+    if(error) throw new Error(error.message);
+
+    await carregar();
 
 }
 
