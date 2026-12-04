@@ -497,6 +497,7 @@ function montarHtmlNotaLocacao(dados){
     table.itens td{ padding:7px 14px; border-bottom:1px solid #000; }
     table.itens td.valor{ text-align:right; white-space:nowrap; }
     .subcab td{ font-weight:700; }
+    table.itens.sem-linhas tbody tr:not(.subcab) td{ border-bottom:0; padding-top:5px; padding-bottom:5px; }
     .linha-recibo{ text-align:center; font-size:12px; padding:9px; border:1px solid #000; border-top:0; }
     .barra-total{ display:flex; border:1px solid #000; border-top:0; font-weight:700; font-size:14px; }
     .barra-total > div{ padding:9px 14px; }
@@ -587,7 +588,7 @@ function montarHtmlNotaLocacao(dados){
         </div>
 
         <div class="area-itens">
-        <table class="itens">
+        <table class="itens${servico ? ' sem-linhas' : ''}">
             <thead>
                 <tr><th>DISCRIMINAÇÃO</th><th class="valor">VALOR</th></tr>
             </thead>
