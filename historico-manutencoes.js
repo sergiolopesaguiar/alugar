@@ -264,7 +264,16 @@ function renderizarACobrar(){
     let totalGeral = 0;
     let html = '';
 
-    acobrarDados.forEach(m => {
+    // Ordenado por placa (pedido do Sérgio) em vez da ordem de data que vem
+    // da consulta - a cópia evita reordenar acobrarDados em si (que precisa
+    // continuar na ordem original para outros usos futuros).
+    const linhasOrdenadas = acobrarDados.slice().sort((a, b) => {
+        const placaA = (veiculosInfo[a.veiculo_id] || {}).placa || '';
+        const placaB = (veiculosInfo[b.veiculo_id] || {}).placa || '';
+        return placaA.localeCompare(placaB, 'pt-BR');
+    });
+
+    linhasOrdenadas.forEach(m => {
 
         const info = veiculosInfo[m.veiculo_id] || {};
         const placa = info.placa || '';
