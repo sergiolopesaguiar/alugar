@@ -25,6 +25,17 @@
 // - Excluir: pede uma senha (0777) antes de apagar - não é criptografia
 //   nem controle de acesso real, só uma trava extra contra clique
 //   acidental no ícone de lixeira.
+//
+// Aba "Alerta 'A Cobrar'" (nova): lista, numa aba separada da de
+// Lançamentos, TODOS os lançamentos de manutencao_historico com
+// a_cobrar = true de todos os veículos (não só do veículo selecionado),
+// para o Sérgio enxergar de uma vez só tudo que ainda falta cobrar sem
+// precisar abrir veículo por veículo. Tem filtro por placa (client-side),
+// total geral, e ações rápidas: "Editar" (vai para a aba Lançamentos com o
+// veículo e o lançamento já abertos) e "Marcar como já cobrado" (desmarca
+// a_cobrar direto dali). carregarACobrar()/renderizarACobrar() cuidam da
+// consulta e do desenho dessa aba; a contagem aparece como badge no botão
+// da aba.
 
 //
 // Alertas automáticos de manutenção (verificarNecessidadeManutencao e
@@ -75,9 +86,10 @@ async function carregarVeiculos(){
     veiculosInfo = {};
 
     (data || []).forEach(v => {
-        const rotulo = [v.placa, [v.fabricante, v.modelo].filter(Boolean).join(' ')].filter(Boolean).join(' - ');
+        const descricao = [v.fabricante, v.modelo].filter(Boolean).join(' ');
+        const rotulo = [v.placa, descricao].filter(Boolean).join(' - ');
         html += `<option value="${v.id}">${rotulo}</option>`;
-        veiculosInfo[v.id] = {renavam: v.renavam, ano: v.ano, motor: v.motor};
+        veiculosInfo[v.id] = {renavam: v.renavam, ano: v.ano, motor: v.motor, placa: v.placa, descricao: descricao};
     });
 
     select.innerHTML = html;
@@ -115,6 +127,7 @@ async function carregar(){
     }
 
     await carregarHistorico();
+    await carregarACobrar();
 
 }
 
@@ -203,6 +216,138 @@ async function carregarHistorico(){
     document.getElementById('totalGasto').textContent = formatarMoeda(totalGasto);
     document.getElementById('totalPendente').textContent = formatarMoeda(totalPendente);
     resumo.classList.remove('d-none');
+
+}
+
+// Aba "Alerta 'A Cobrar'": lista, em um só lugar, os lançamentos de
+// manutenção com a_cobrar = true de TODOS os veículos (não só do veículo
+// selecionado na aba Lançamentos), para o Sérgio não precisar abrir veículo
+// por veículo procurando o que ainda falta cobrar. acobrarDados guarda o
+// resultado cru da última consulta; renderizarACobrar() aplica o filtro por
+// placa (puramente no cliente, sem nova consulta) e desenha a tabela.
+let acobrarDados = [];
+
+async function carregarACobrar(){
+
+    const {data, error} = await supabaseClient
+        .from('manutencao_historico')
+        .select('*')
+        .eq('a_cobrar', true)
+        .order('data', {ascending: false});
+
+    if(error){
+        alert(error.message);
+        return;
+    }
+
+    acobrarDados = data || [];
+
+    const badge = document.getElementById('badgeACobrarQtd');
+    if(badge){
+        if(acobrarDados.length){
+            badge.textContent = acobrarDados.length;
+            badge.classList.remove('d-none');
+        } else {
+            badge.classList.add('d-none');
+        }
+    }
+
+    renderizarACobrar();
+
+}
+
+function renderizarACobrar(){
+
+    const filtroInput = document.getElementById('filtroACobrarPlaca');
+    const filtro = (filtroInput ? filtroInput.value : '').trim().toUpperCase();
+
+    let totalGeral = 0;
+    let html = '';
+
+    acobrarDados.forEach(m => {
+
+        const info = veiculosInfo[m.veiculo_id] || {};
+        const placa = info.placa || '';
+
+        if(filtro && !placa.toUpperCase().includes(filtro)){
+            return;
+        }
+
+        const valor = Number(m.valor) || 0;
+        totalGeral += valor;
+
+        const dataFmt = m.data ? new Date(m.data + 'T00:00:00').toLocaleDateString('pt-BR') : '';
+
+        html += `
+
+        <tr>
+
+            <td><strong>${placa}</strong></td>
+            <td>${info.descricao || ''}</td>
+            <td>${dataFmt}</td>
+            <td>${m.local ?? ''}</td>
+            <td>${m.servico ?? ''}</td>
+            <td>${m.km ?? ''}</td>
+            <td>${m.valor !== null && m.valor !== undefined ? formatarMoeda(m.valor) : ''}</td>
+            <td>${m.forma_pagamento ?? ''}</td>
+            <td>${m.observacao ?? ''}</td>
+            <td>
+                <div class="d-flex gap-1">
+                    <button class="btn btn-sm btn-outline-primary" title="Editar" onclick="editarDaAbaACobrar(${m.veiculo_id}, ${m.id})"><i class="bi bi-pencil-square"></i></button>
+                    <button class="btn btn-sm btn-outline-success" title="Marcar como já cobrado" onclick="marcarComoCobrado(${m.id})"><i class="bi bi-check2"></i></button>
+                </div>
+            </td>
+
+        </tr>
+
+        `;
+
+    });
+
+    document.getElementById('listaACobrar').innerHTML = html || '<tr><td colspan="10" class="text-center text-muted py-3">Nenhum serviço a cobrar.</td></tr>';
+    document.getElementById('totalACobrarGeral').textContent = formatarMoeda(totalGeral);
+
+}
+
+// Ação "Editar" dentro da aba "Alerta 'A Cobrar'": muda para a aba
+// Lançamentos, seleciona o veículo correspondente e abre o lançamento para
+// edição — reaproveitando aoTrocarVeiculo()/editar() já existentes.
+async function editarDaAbaACobrar(veiculoId, registroId){
+
+    const tabBtn = document.getElementById('tab-lancamentos');
+    if(tabBtn && window.bootstrap){
+        bootstrap.Tab.getOrCreateInstance(tabBtn).show();
+    }
+
+    document.getElementById('veiculoId').value = veiculoId;
+    await aoTrocarVeiculo();
+    await editar(registroId);
+
+}
+
+// Ação "Marcar como já cobrado": desmarca o alerta (a_cobrar = false) direto
+// a partir da aba "Alerta 'A Cobrar'", sem precisar abrir o veículo e editar
+// o lançamento manualmente. Atualiza as duas listas (a cobrar e, se o
+// veículo correspondente estiver selecionado na aba Lançamentos, o
+// histórico dele também).
+async function marcarComoCobrado(id){
+
+    if(!confirm('Marcar este serviço como já cobrado? Ele vai sair da lista de "Alerta \'A Cobrar\'".')){
+        return;
+    }
+
+    const {error} = await supabaseClient
+        .from('manutencao_historico')
+        .update({a_cobrar: false})
+        .eq('id', id);
+
+    if(error){
+        alert(error.message);
+        return;
+    }
+
+    await carregarACobrar();
+    await carregarHistorico();
 
 }
 
@@ -295,6 +440,7 @@ async function excluir(id){
     }
 
     carregarHistorico();
+    carregarACobrar();
 
 }
 
@@ -543,6 +689,7 @@ async function salvar(){
     cancelarEdicao();
 
     carregarHistorico();
+    carregarACobrar();
 
 }
 
