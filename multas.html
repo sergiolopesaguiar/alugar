@@ -237,6 +237,23 @@
 
                 </div>
 
+                <!-- Cobrança de Terceiros: seleciona multas (Indicada SIM ou NÃO) e gera
+                     um relatório à parte com o valor final da cobrança. Recurso só de
+                     tela - não grava nada na tabela multas. -->
+                <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+
+                    <button id="btnGerarRelatorioCobranca" class="btn btn-primary" onclick="gerarRelatorioCobranca()" disabled title="Gera um relatório, em aba separada, com as multas marcadas abaixo">
+                        <i class="bi bi-receipt"></i> Gerar relatório de cobrança
+                    </button>
+
+                    <button id="btnLimparSelecaoCobranca" class="btn btn-outline-secondary btn-sm d-none" onclick="limparSelecaoCobranca()">
+                        Limpar seleção
+                    </button>
+
+                    <span id="contadorSelecaoCobranca" class="text-muted small"></span>
+
+                </div>
+
                 <div class="table-responsive">
 
                     <table class="table table-striped mb-0">
@@ -245,6 +262,9 @@
 
                             <tr>
 
+                                <th>
+                                    <input type="checkbox" id="selecionarTodosMultas" class="form-check-input" title="Selecionar todas as multas visíveis elegíveis (Indicada SIM ou NÃO) para o relatório de cobrança de terceiros" onchange="selecionarTodosVisiveis(this.checked)">
+                                </th>
                                 <th>ID</th>
                                 <th>Veículo</th>
                                 <th>Infração</th>
@@ -305,7 +325,7 @@
 
 <script src="auth.js?v=3"></script>
 
-<script src="multas.js?v=4"></script>
+<script src="multas.js?v=5"></script>
 
 </body>
 

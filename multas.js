@@ -30,6 +30,220 @@ let veiculosCache = [];
 // banco de novo a cada troca do filtro.
 let multasCache = [];
 
+// ---------------------------------------------------------------- cobrança de terceiros
+//
+// Seleção de multas (pedido do Sérgio, 2026-12-06) para gerar um relatório
+// de cobrança de terceiros com o valor final já calculado. É um recurso só
+// de tela - não grava nada na tabela multas, nem mexe no campo de texto
+// "Cobrança de Terceiro" que já existia. A seleção fica só em memória (se
+// perde ao recarregar a página), do mesmo jeito que o filtro por placa.
+let multasSelecionadas = new Set();
+
+// Última lista efetivamente renderizada na tabela (já filtrada por placa),
+// usada por selecionarTodosVisiveis()/limparSelecaoCobranca() para saber
+// quais linhas marcar/desmarcar sem precisar refazer o filtro.
+let listaExibidaAtual = [];
+
+// Só multas com Indicada = SIM ou NÃO têm fórmula de cobrança definida -
+// RECORREU e "(não informado)" não entram no relatório, então a caixa de
+// seleção fica desabilitada nelas.
+function cobrancaElegivel(m){
+    return m.indicada === 'SIM' || m.indicada === 'NÃO';
+}
+
+// Calcula o valor final da cobrança de terceiro a partir do valor original
+// da multa e do campo Indicada:
+// - Indicada (SIM): (valor x 0,80) + 20
+// - Não indicada (NÃO): (valor x 0,80) + (valor x 2)
+// O arredondamento para 2 casas decimais acontece só no final, não antes.
+function calcularValorCobranca(m){
+    const valor = Number(m.valor) || 0;
+    const bruto = m.indicada === 'SIM'
+        ? (valor * 0.80) + 20
+        : (valor * 0.80) + (valor * 2);
+    return Math.round(bruto * 100) / 100;
+}
+
+// Marca ou desmarca uma multa na seleção da cobrança de terceiros (chamada
+// pela caixa de seleção de cada linha da tabela).
+function alternarSelecaoMulta(id, marcado){
+    if(marcado){
+        multasSelecionadas.add(id);
+    } else {
+        multasSelecionadas.delete(id);
+    }
+    atualizarBarraCobranca();
+    atualizarCheckboxTodos(listaExibidaAtual);
+}
+
+// Caixa de seleção do cabeçalho da tabela: marca ou desmarca de uma vez
+// todas as multas elegíveis (Indicada SIM ou NÃO) que estão visíveis no
+// momento (respeitando o filtro por placa).
+function selecionarTodosVisiveis(marcado){
+
+    listaExibidaAtual.filter(cobrancaElegivel).forEach(m => {
+        if(marcado){
+            multasSelecionadas.add(m.id);
+        } else {
+            multasSelecionadas.delete(m.id);
+        }
+    });
+
+    renderizarLista(listaExibidaAtual);
+
+}
+
+// Limpa toda a seleção da cobrança de terceiros (botão "Limpar seleção").
+function limparSelecaoCobranca(){
+    multasSelecionadas.clear();
+    renderizarLista(listaExibidaAtual);
+}
+
+// Atualiza o botão "Gerar relatório de cobrança", o botão "Limpar seleção"
+// e o contador, de acordo com quantas multas estão marcadas no momento.
+function atualizarBarraCobranca(){
+
+    const qtd = multasSelecionadas.size;
+
+    const btnGerar = document.getElementById('btnGerarRelatorioCobranca');
+    const btnLimpar = document.getElementById('btnLimparSelecaoCobranca');
+    const contador = document.getElementById('contadorSelecaoCobranca');
+
+    if(btnGerar) btnGerar.disabled = qtd === 0;
+    if(btnLimpar) btnLimpar.classList.toggle('d-none', qtd === 0);
+    if(contador) contador.textContent = qtd > 0
+        ? `${qtd} multa${qtd > 1 ? 's' : ''} selecionada${qtd > 1 ? 's' : ''}`
+        : '';
+
+}
+
+// Ajusta o estado (marcada / parcialmente marcada / desabilitada) da caixa
+// de seleção do cabeçalho, de acordo com a lista atualmente exibida.
+function atualizarCheckboxTodos(lista){
+
+    const chkTodos = document.getElementById('selecionarTodosMultas');
+    if(!chkTodos) return;
+
+    const elegiveis = (lista || []).filter(cobrancaElegivel);
+
+    if(elegiveis.length === 0){
+        chkTodos.checked = false;
+        chkTodos.indeterminate = false;
+        chkTodos.disabled = true;
+        return;
+    }
+
+    chkTodos.disabled = false;
+    const marcados = elegiveis.filter(m => multasSelecionadas.has(m.id)).length;
+    chkTodos.checked = marcados === elegiveis.length;
+    chkTodos.indeterminate = marcados > 0 && marcados < elegiveis.length;
+
+}
+
+// Monta e abre (em aba nova, já pronta pra imprimir ou salvar em PDF) o
+// relatório de cobrança de terceiros com as multas marcadas.
+function gerarRelatorioCobranca(){
+
+    const selecionadas = multasCache.filter(m => multasSelecionadas.has(m.id));
+
+    if(selecionadas.length === 0){
+        alert('Selecione pelo menos uma multa (Indicada SIM ou NÃO) para gerar o relatório.');
+        return;
+    }
+
+    const linhas = selecionadas.map(m => ({
+        veiculo: m.veiculos
+            ? [m.veiculos.placa, [m.veiculos.fabricante, m.veiculos.modelo].filter(Boolean).join(' ')].filter(Boolean).join(' - ')
+            : '(sem veículo)',
+        infracao: m.numero_auto || '',
+        valorOriginal: Number(m.valor) || 0,
+        indicada: m.indicada,
+        valorFinal: calcularValorCobranca(m)
+    }));
+
+    const total = Math.round(linhas.reduce((s, l) => s + l.valorFinal, 0) * 100) / 100;
+
+    const html = montarHtmlRelatorioCobranca(linhas, total);
+
+    const janela = window.open('', '_blank');
+    if(!janela){
+        alert('O navegador bloqueou a abertura da nova aba. Permita pop-ups para este site e tente de novo.');
+        return;
+    }
+
+    janela.document.write(html);
+    janela.document.close();
+
+}
+
+// Monta o HTML autocontido (mesmo padrão das notas de Faturamento) do
+// relatório de cobrança de terceiros: veículo/placa, infração, valor
+// original, indicada e valor final de cada multa selecionada, mais o total.
+function montarHtmlRelatorioCobranca(linhas, total){
+
+    const fmt = n => Number(n).toLocaleString('pt-BR', {style: 'currency', currency: 'BRL'});
+    const hoje = new Date().toLocaleDateString('pt-BR');
+
+    const linhasHtml = linhas.map(l => `
+        <tr>
+            <td>${l.veiculo}</td>
+            <td>${l.infracao}</td>
+            <td class="text-end">${fmt(l.valorOriginal)}</td>
+            <td class="text-center">${l.indicada === 'SIM' ? 'Sim' : 'Não'}</td>
+            <td class="text-end">${fmt(l.valorFinal)}</td>
+        </tr>`).join('');
+
+    return `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<title>Relatório de Cobrança de Terceiros</title>
+<style>
+    @page { margin: 16mm; }
+    body { font-family: Arial, Helvetica, sans-serif; color: #000; margin: 0; padding: 24px; }
+    h1 { font-size: 20px; margin: 0 0 4px; }
+    .subtitulo { color: #555; font-size: 13px; margin-bottom: 20px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { border: 1px solid #ccc; padding: 6px 8px; }
+    th { background: #f0f0f0; text-align: left; }
+    tfoot td { font-weight: bold; background: #f7f7f7; }
+    .toolbar { margin-bottom: 20px; }
+    .toolbar button { padding: 8px 16px; margin-right: 8px; font-size: 14px; cursor: pointer; }
+    @media print { .toolbar { display: none !important; } }
+</style>
+</head>
+<body>
+    <div class="toolbar">
+        <button onclick="window.print()">Imprimir / Salvar em PDF</button>
+        <button onclick="window.close()">Fechar</button>
+    </div>
+    <h1>Relatório de Cobrança de Terceiros</h1>
+    <div class="subtitulo">Gerado em ${hoje} - ${linhas.length} multa${linhas.length > 1 ? 's' : ''}</div>
+    <table>
+        <thead>
+            <tr>
+                <th>Veículo / Placa</th>
+                <th>Infração</th>
+                <th>Valor original</th>
+                <th>Indicada</th>
+                <th>Valor final da cobrança</th>
+            </tr>
+        </thead>
+        <tbody>
+            ${linhasHtml}
+        </tbody>
+        <tfoot>
+            <tr>
+                <td colspan="4" class="text-end">Total</td>
+                <td class="text-end">${fmt(total)}</td>
+            </tr>
+        </tfoot>
+    </table>
+</body>
+</html>`;
+
+}
+
 // Preenche o <select> de veículos, mostrando Placa - Fabricante Modelo.
 // (mesma função usada em atividades.js, com o acréscimo do renavam)
 async function carregarVeiculos(){
@@ -79,6 +293,13 @@ async function carregar(){
     }
 
     multasCache = data || [];
+
+    // Tira da seleção da cobrança de terceiros qualquer id que não exista
+    // mais na lista recarregada (ex: multa excluída por outro usuário).
+    const idsValidos = new Set(multasCache.map(m => m.id));
+    [...multasSelecionadas].forEach(id => {
+        if(!idsValidos.has(id)) multasSelecionadas.delete(id);
+    });
 
     popularFiltroPlaca();
     filtrarPorPlaca();
@@ -143,6 +364,8 @@ function atualizarRenavamFiltro(placa){
 
 function renderizarLista(lista){
 
+    listaExibidaAtual = lista || [];
+
     let html = '';
 
     (lista || []).forEach(m => {
@@ -159,8 +382,17 @@ function renderizarLista(lista){
         const indicadaCor = m.indicada === 'SIM' ? 'bg-success' : (m.indicada === 'RECORREU' ? 'bg-warning text-dark' : 'bg-secondary');
         const indicadaBadge = m.indicada ? `<span class="badge ${indicadaCor}">${m.indicada}</span>` : '';
 
+        const elegivel = cobrancaElegivel(m);
+        const marcado = multasSelecionadas.has(m.id);
+        const tituloCheckbox = elegivel
+            ? 'Selecionar para o relatório de cobrança de terceiros'
+            : 'Só multas com Indicada SIM ou NÃO podem entrar no relatório de cobrança de terceiros';
+
         html += `
         <tr>
+            <td>
+                <input type="checkbox" class="form-check-input" ${marcado ? 'checked' : ''} ${elegivel ? '' : 'disabled'} title="${tituloCheckbox}" onchange="alternarSelecaoMulta(${m.id}, this.checked)">
+            </td>
             <td>${m.id}</td>
             <td>${veiculo}</td>
             <td>${m.numero_auto ?? ''}</td>
@@ -184,6 +416,9 @@ function renderizarLista(lista){
     });
 
     document.getElementById("lista").innerHTML = html;
+
+    atualizarCheckboxTodos(listaExibidaAtual);
+    atualizarBarraCobranca();
 
 }
 
