@@ -199,8 +199,15 @@ function montarHtmlRelatorioCobranca(linhas, total){
 <meta charset="UTF-8">
 <title>Relatório de Cobrança de Terceiros</title>
 <style>
-    @page { margin: 16mm; }
+    /* margin 0 no @page: no Chrome/Edge, isso também remove o cabeçalho e
+       rodapé que o navegador imprime (data, título, URL, número de página) -
+       sem margem reservada, não sobra espaço pra eles. O espaçamento da
+       página some aqui, então ele é recriado com padding no body. */
+    @page { margin: 0; }
     body { font-family: Arial, Helvetica, sans-serif; color: #000; margin: 0; padding: 24px; }
+    @media print {
+        body { padding: 16mm 14mm; }
+    }
     h1 { font-size: 20px; margin: 0 0 4px; }
     .subtitulo { color: #555; font-size: 13px; margin-bottom: 20px; }
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
