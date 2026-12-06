@@ -148,6 +148,25 @@
 
             <div class="card-body">
 
+                <ul class="nav nav-tabs mb-3" id="historicoTabs" role="tablist">
+                    <li class="nav-item" role="presentation">
+                        <button class="nav-link active" id="tab-lancamentos" data-bs-toggle="tab" data-bs-target="#painel-lancamentos" type="button" role="tab" aria-controls="painel-lancamentos" aria-selected="true">
+                            Lançamentos
+                        </button>
+                    </li>
+                    <li class="nav-item" role="presentation">
+                        <button class="nav-link" id="tab-acobrar" data-bs-toggle="tab" data-bs-target="#painel-acobrar" type="button" role="tab" aria-controls="painel-acobrar" aria-selected="false" onclick="carregarACobrar()">
+                            <i class="bi bi-exclamation-triangle-fill text-danger"></i>
+                            Alerta &quot;A Cobrar&quot;
+                            <span id="badgeACobrarQtd" class="badge text-bg-danger ms-1 d-none">0</span>
+                        </button>
+                    </li>
+                </ul>
+
+                <div class="tab-content" id="historicoTabsContent">
+
+                <div class="tab-pane fade show active" id="painel-lancamentos" role="tabpanel" aria-labelledby="tab-lancamentos">
+
                 <div class="row g-2 mb-3">
 
                     <div class="col-12 col-md-6 col-lg-4">
@@ -294,6 +313,57 @@
 
                 </div>
 
+                </div>
+
+                <div class="tab-pane fade" id="painel-acobrar" role="tabpanel" aria-labelledby="tab-acobrar">
+
+                    <div class="d-flex gap-2 flex-wrap align-items-end mb-3">
+
+                        <div>
+                            <label class="form-label mb-0 small text-muted">Filtrar por placa</label>
+                            <input id="filtroACobrarPlaca" type="text" class="form-control" style="max-width:220px" placeholder="Filtrar por placa..." oninput="renderizarACobrar()">
+                        </div>
+
+                        <div class="p-2 border rounded bg-danger-subtle">
+                            <span class="small text-muted d-block">Total a cobrar (todos os veículos)</span>
+                            <strong id="totalACobrarGeral" class="text-danger">R$ 0,00</strong>
+                        </div>
+
+                    </div>
+
+                    <div class="table-responsive">
+
+                        <table class="table table-striped mb-0">
+
+                            <thead>
+
+                                <tr>
+
+                                    <th>Placa</th>
+                                    <th>Veículo</th>
+                                    <th>Data</th>
+                                    <th>Local</th>
+                                    <th>Serviço</th>
+                                    <th>KM</th>
+                                    <th>Valor</th>
+                                    <th>Forma de pagamento</th>
+                                    <th>Observação</th>
+                                    <th>Ações</th>
+
+                                </tr>
+
+                            </thead>
+
+                            <tbody id="listaACobrar"></tbody>
+
+                        </table>
+
+                    </div>
+
+                </div>
+
+                </div>
+
             </div>
 
         </div>
@@ -328,7 +398,7 @@
 
 <script src="auth.js?v=3"></script>
 
-<script src="historico-manutencoes.js?v=4"></script>
+<script src="historico-manutencoes.js?v=5"></script>
 
 </body>
 
