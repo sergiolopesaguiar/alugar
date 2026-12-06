@@ -849,6 +849,28 @@ function nsAbrir(veiculoId){
     vcModal('modalNotaServico').show();
 }
 
+// Reabre o modal de Nota de Serviço preenchido com os dados salvos de um
+// lançamento de Faturamento (ícone "Editar nota" na aba Financeiro >
+// Faturamento). Chamada por editarNotaDoLancamento() em faturamento.js.
+function nsAbrirParaEdicao(f){
+
+    const d = f.nota_dados || {};
+
+    nsAbrir(d.veiculoId || null);
+
+    if(d.clienteId) vcEl('nsCliente').value = String(d.clienteId);
+    vcEl('nsDataEmissao').value = d.dataEmissao || f.data || vcHoje();
+    vcEl('nsVencimento').value = d.vencimento || f.vencimento || '';
+    vcEl('nsNumero').value = f.numero_nota || '';
+
+    nsItens = (Array.isArray(d.itens) && d.itens.length)
+        ? d.itens.map(it => ({descricao: it.descricao || '', valor: it.valor ?? null}))
+        : [{descricao: '', valor: null}];
+
+    nsRenderItens();
+
+}
+
 // Ao escolher o veículo, o destinatário vem do contrato atual dele.
 function nsVeiculoMudou(){
     const atual = vcVinculoAtual(vcEl('nsVeiculo').value);
@@ -947,6 +969,14 @@ async function nsGerar(){
 
         vcModal('modalNotaServico').hide();
 
+        const notaDados = {
+            veiculoId,
+            clienteId,
+            dataEmissao: dataEmissaoIso,
+            vencimento: vencimentoIso,
+            itens: itens.map(it => ({descricao: it.descricao, valor: it.valor}))
+        };
+
         try {
             await salvarLancamentoDaNota({
                 tipo: 'servico',
@@ -957,7 +987,9 @@ async function nsGerar(){
                 numero,
                 mes: dataEmissaoIso.slice(0, 7),
                 vencimento: vencimentoIso,
-                placas: v.placa || ''
+                placas: v.placa || '',
+                html,
+                notaDados
             });
         } catch(e){
             alert('A nota de serviço foi gerada, mas não foi possível salvá-la em Faturamento: ' + e.message);
