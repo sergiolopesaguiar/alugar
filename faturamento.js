@@ -16,6 +16,7 @@ const ROTINA_ATUAL = 'faturamento';
 
 let editandoId = null;
 let todosContratos = []; // {id, valor, data_inicial, data_final, clientes:{nome,cpf_cnpj}} - carregado uma vez
+let todosFaturamentos = []; // último retorno de carregar() - usado pelos ícones de nota (abrir salva / editar)
 
 function descricaoContrato(c){
     const cliente = c.clientes?.nome || '(sem cliente)';
@@ -100,6 +101,8 @@ async function carregar(){
         return;
     }
 
+    todosFaturamentos = data || [];
+
     let html = '';
 
     data.forEach(f => {
@@ -119,6 +122,8 @@ async function carregar(){
             <td>
                 <div class="d-flex gap-1">
                     <button class="btn btn-sm btn-outline-primary" title="Editar" onclick="editar(${f.id})"><i class="bi bi-pencil-square"></i></button>
+                    ${f.nota_html ? `<button class="btn btn-sm btn-outline-secondary" title="Abrir nota salva (para impressão)" onclick="abrirNotaSalva(${f.id})"><i class="bi bi-printer"></i></button>` : ''}
+                    ${f.numero_nota ? `<button class="btn btn-sm btn-outline-info" title="Editar nota de ${f.tipo_nota === 'servico' ? 'serviço' : 'locação'}" onclick="editarNotaDoLancamento(${f.id})"><i class="bi bi-file-earmark-text"></i></button>` : ''}
                     <button class="btn btn-sm btn-outline-danger" title="Excluir" onclick="excluir(${f.id})"><i class="bi bi-trash"></i></button>
                 </div>
             </td>
@@ -128,6 +133,79 @@ async function carregar(){
     });
 
     document.getElementById("lista").innerHTML = html;
+
+}
+
+// Reabre, numa nova aba, o arquivo exato (HTML) salvo no momento em que a
+// nota foi gerada - pronto para imprimir/gerar PDF de novo, mesmo que dados
+// do contrato/cliente/veículo tenham mudado depois (pedido do Sérgio:
+// "arquivo salvo com a nota para futura impressão").
+function abrirNotaSalva(id){
+
+    const f = todosFaturamentos.find(x => x.id === id);
+
+    if(!f || !f.nota_html){
+        alert('Este lançamento não tem um arquivo de nota salvo (foi gerado antes desta funcionalidade, ou é um lançamento manual).');
+        return;
+    }
+
+    const janela = window.open('', '_blank');
+
+    if(!janela){
+        alert('O navegador bloqueou a abertura da nova aba. Permita pop-ups para este site e tente de novo.');
+        return;
+    }
+
+    janela.document.write(f.nota_html);
+    janela.document.close();
+
+}
+
+// Reabre o formulário de geração (Nota de Locação ou Nota de Serviço) já
+// preenchido com os dados salvos deste lançamento, para corrigir e gerar de
+// novo - como o número da nota é o mesmo, salvarLancamentoDaNota() atualiza
+// este mesmo lançamento em vez de duplicar.
+function editarNotaDoLancamento(id){
+
+    const f = todosFaturamentos.find(x => x.id === id);
+
+    if(!f){
+        alert('Lançamento não encontrado - recarregue a página e tente de novo.');
+        return;
+    }
+
+    if(f.tipo_nota === 'servico'){
+        if(typeof nsAbrirParaEdicao === 'function'){
+            nsAbrirParaEdicao(f);
+        } else {
+            alert('A edição da Nota de Serviço não está disponível nesta página.');
+        }
+        return;
+    }
+
+    // Nota de Locação: restaura o modo (Contrato ou Placa) e os campos tal
+    // como estavam na geração, usando nota_dados. Lançamentos antigos (sem
+    // nota_dados, de antes desta funcionalidade) caem no modo Contrato com
+    // os dados básicos do próprio lançamento.
+    const d = f.nota_dados || {};
+
+    if(d.modo === 'placa' && Array.isArray(d.linhas) && d.linhas.length && typeof vcVeiculo === 'function'){
+        vcPlacasNota = d.linhas.map(l => l.veiculo_id).filter(vid => vcVeiculo(vid));
+        document.getElementById('notaModoPlacas').checked = true;
+        vcAlternarModoNota();
+        vcPreencherPlacasNota();
+    } else {
+        document.getElementById('notaModoContrato').checked = true;
+        vcAlternarModoNota();
+        document.getElementById('notaContratoId').value = d.contratoId || f.id_contrato || '';
+    }
+
+    document.getElementById('notaMesReferencia').value = d.mesReferencia || f.mes_referencia || '';
+    document.getElementById('notaDataEmissao').value = d.dataEmissao || f.data || '';
+    document.getElementById('notaVencimento').value = d.vencimento || f.vencimento || '';
+    document.getElementById('notaNumero').value = f.numero_nota || '';
+
+    document.getElementById('notaCard').scrollIntoView({behavior: 'smooth', block: 'start'});
 
 }
 
@@ -799,7 +877,18 @@ async function gerarNotaLocacao(){
 
     // Salva a nota como lançamento em Financeiro > Faturamento (pedido do
     // Sérgio). Gerar de novo o mesmo número de nota atualiza o lançamento
-    // existente em vez de duplicar.
+    // existente em vez de duplicar. Também salva o HTML exato gerado
+    // (nota_html, para reabrir e imprimir depois tal como ficou) e os dados
+    // estruturados (nota_dados, para reabrir o formulário de edição).
+    const notaDados = {
+        modo: porPlaca ? 'placa' : 'contrato',
+        contratoId: Number(contratoId),
+        mesReferencia: mesRefValor,
+        dataEmissao: dataEmissaoIso,
+        vencimento: vencimentoIso,
+        linhas: linhas.map(l => ({veiculo_id: l.veiculo_id, placa: l.placa, modelo: l.modelo, valor: l.valor}))
+    };
+
     try {
         await salvarLancamentoDaNota({
             tipo: 'locacao',
@@ -809,7 +898,9 @@ async function gerarNotaLocacao(){
             numero,
             mes: mesRefValor,
             vencimento: vencimentoIso,
-            placas: linhas.map(l => l.placa).filter(Boolean).join(', ')
+            placas: linhas.map(l => l.placa).filter(Boolean).join(', '),
+            html,
+            notaDados
         });
     } catch(e){
         alert('A nota foi gerada, mas não foi possível salvá-la em Faturamento: ' + e.message);
@@ -843,7 +934,9 @@ async function salvarLancamentoDaNota(d){
         tipo_nota: tipo,
         mes_referencia: d.mes || null,
         vencimento: d.vencimento || null,
-        placas: d.placas || null
+        placas: d.placas || null,
+        nota_html: d.html || null,
+        nota_dados: d.notaDados || null
     };
 
     let existentes = [];
