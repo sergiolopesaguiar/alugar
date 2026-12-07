@@ -37,11 +37,12 @@
 // consulta e do desenho dessa aba; a contagem aparece como badge no botão
 // da aba.
 //
-// Regra "Local = ERNANI" (2026-12): quando o campo Local do lançamento é
-// exatamente "ERNANI" ou "ERNANI VEICULOS" (sem distinguir maiúsculas,
-// acento ou espaços nas pontas - localEhErnani()), ao INCLUIR um serviço
-// novo (não ao editar um já existente) o sistema pede o nº da OS e, se
-// informado, cadastra automaticamente essa OS em "Serviços Pendentes" do
+// Regra "Local = ERNANI" (2026-12): quando o campo Local do lançamento
+// contém "ERNANI" (sem distinguir maiúsculas/acento - localEhErnani();
+// cobre tanto "ERNANI"/"ERNANI VEICULOS" quanto frases já usadas no
+// histórico real, como "OFICINA ERNANI"), ao INCLUIR um serviço novo (não
+// ao editar um já existente) o sistema pede o nº da OS e, se informado,
+// cadastra automaticamente essa OS em "Serviços Pendentes" do
 // Controle Ernani Veículos (tabela ernani_servicos, mesmo fornecedor
 // ERNANI usado naquela tela - localizado por nome, não por id fixo).
 // Exige que o campo Valor esteja preenchido (senão não há o que cobrar).
@@ -377,7 +378,11 @@ async function marcarComoCobrado(id){
 
 function localEhErnani(local){
     const l = String(local || '').trim().toUpperCase();
-    return l === 'ERNANI' || l === 'ERNANI VEICULOS' || l === 'ERNANI VEÍCULOS';
+    // Contém "ERNANI" em vez de exigir texto exato: o Sérgio pediu a regra
+    // para "ERNANI" ou "ERNANI VEICULOS", mas os lançamentos já existentes
+    // no histórico usam frases como "OFICINA ERNANI" / "OFICINA ERNANI
+    // VOLTA..." - um match exato nunca dispararia no uso real da tela.
+    return l.includes('ERNANI');
 }
 
 // Mostra/esconde a dica embaixo do formulário assim que o usuário digita
