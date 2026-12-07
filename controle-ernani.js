@@ -951,6 +951,146 @@ async function exportarExcel(){
     XLSX.writeFile(wb, 'controle-' + nomeFornecedor().replace(/[^A-Za-z0-9]+/g, '-').toLowerCase() + '-' + hojeISO() + '.xlsx');
 }
 
+// ---------------------------------------------------------------------
+// Relatório de débitos (saldo a pagar + serviços pendentes + carro/parcelas futuras)
+
+function gerarRelatorioDebitos(){
+
+    const atual = mesAtual();
+
+    // 1) Saldo a pagar: débitos com mes <= atual, discriminados por mês.
+    const porMes = {};
+    let totDebAcum = 0, totPagoAcum = 0;
+    lancamentos.forEach(l => {
+        totPagoAcum += l.valor_pago;
+        if(l.mes > atual){ return; }
+        if(!porMes[l.mes]){ porMes[l.mes] = {valor: 0, pago: 0}; }
+        porMes[l.mes].valor += l.valor;
+        porMes[l.mes].pago += l.valor_pago;
+        totDebAcum += l.valor;
+    });
+    const mesesSaldo = Object.keys(porMes).sort();
+    const saldoGeral = Math.round((totDebAcum - totPagoAcum) * 100) / 100;
+
+    // 2) Serviços pendentes (mesma lista do botão SERVIÇOS PENDENTES).
+    const pendentes = servicos.filter(s => saldoServico(s) > 0.004)
+        .sort((a, b) => (b.data || '').localeCompare(a.data || '') || b.id - a.id);
+    const totServPendente = Math.round(pendentes.reduce((t, s) => t + saldoServico(s), 0) * 100) / 100;
+
+    // 3) Carro/parcelas dos meses seguintes: lançamentos tipo 'parcela' com mes > atual, com saldo > 0.
+    const futurasPorMes = {};
+    let totFuturoParcelas = 0;
+    lancamentos.forEach(l => {
+        if(l.tipo !== 'parcela' || l.mes <= atual){ return; }
+        const saldoLinha = Math.round((l.valor - l.valor_pago) * 100) / 100;
+        if(saldoLinha <= 0.004){ return; }
+        if(!futurasPorMes[l.mes]){ futurasPorMes[l.mes] = []; }
+        futurasPorMes[l.mes].push({...l, saldo: saldoLinha});
+        totFuturoParcelas += saldoLinha;
+    });
+    totFuturoParcelas = Math.round(totFuturoParcelas * 100) / 100;
+    const mesesFuturos = Object.keys(futurasPorMes).sort();
+
+    const html = montarHtmlRelatorioDebitos({
+        atual, mesesSaldo, porMes, totDebAcum, totPagoAcum, saldoGeral,
+        pendentes, totServPendente,
+        mesesFuturos, futurasPorMes, totFuturoParcelas
+    });
+
+    const janela = window.open('', '_blank');
+    if(!janela){ alert('Libere as janelas pop-up deste site para gerar o relatório.'); return; }
+    janela.document.write(html);
+    janela.document.close();
+}
+
+function montarHtmlRelatorioDebitos(d){
+
+    const nome = nomeFornecedor();
+    const hoje = dataBR(hojeISO());
+
+    const linhasSaldo = d.mesesSaldo.map(m => {
+        const info = d.porMes[m];
+        return `<tr><td>${esc(rotuloMes(m))}</td><td class="n">${brl(info.valor)}</td><td class="n">${brl(info.pago)}</td></tr>`;
+    }).join('') || '<tr><td colspan="3" class="muted">Nenhum débito até o mês atual.</td></tr>';
+
+    const linhasServicos = d.pendentes.map(s => {
+        const pago = pagoServico(s);
+        return `<tr>
+            <td>${esc(s.numero_os)}</td>
+            <td>${dataBR(s.data)}</td>
+            <td>${esc([s.veiculo, s.placa].filter(Boolean).join(' · ')) || '—'}</td>
+            <td>${esc(s.descricao || '')}</td>
+            <td class="n">${brl(s.valor_total)}</td>
+            <td class="n">${pago ? brl(pago) : ''}</td>
+            <td class="n fw">${brl(saldoServico(s))}</td>
+        </tr>`;
+    }).join('') || '<tr><td colspan="7" class="muted">Nenhum serviço pendente.</td></tr>';
+
+    const linhasFuturo = d.mesesFuturos.map(m => {
+        const linhas = d.futurasPorMes[m];
+        const totMes = linhas.reduce((t, l) => t + l.saldo, 0);
+        const detalhe = linhas.map(l => `<tr><td class="sub">${esc(l.descricao)}</td><td>${dataBR(l.data)}</td><td class="n">${brl(l.saldo)}</td></tr>`).join('');
+        return `<tr class="m"><td colspan="2">${esc(rotuloMes(m))}</td><td class="n">${brl(totMes)}</td></tr>${detalhe}`;
+    }).join('') || '<tr><td colspan="3" class="muted">Nenhuma parcela futura em aberto.</td></tr>';
+
+    return `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><title>Relatório de Débitos - ${esc(nome)}</title>
+<style>
+/* margin 0 no @page remove o cabeçalho/rodapé que o navegador imprime
+   (data, título, URL, nº de página); o espaçamento volta via padding no
+   body, só em @media print (mesma técnica usada no relatório de Multas). */
+@page { margin: 0; }
+body{font-family:Calibri,Carlito,Arial,sans-serif;font-size:12px;color:#111;margin:0;padding:24px;}
+@media print{ body{padding:16mm 14mm;} .toolbar{display:none !important;} }
+.toolbar{margin-bottom:14px;}
+.toolbar button{padding:6px 14px;margin-right:8px;font-size:13px;cursor:pointer;}
+h1{font-size:17px;color:#0b57d0;margin:0 0 2px;}
+h2{font-size:13px;background:#1f1f1f;color:#fff;padding:4px 8px;margin:18px 0 6px;}
+.sub-info{font-size:11px;color:#555;margin-bottom:12px;}
+.resumo{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:6px;}
+.resumo div{border:1px solid #ccc;border-radius:4px;padding:6px 10px;}
+.resumo .lbl{font-size:10px;color:#666;text-transform:uppercase;}
+.resumo .val{font-size:16px;font-weight:700;}
+table{border-collapse:collapse;width:100%;margin-bottom:4px;}
+th{background:#ececec;text-align:left;padding:3px 7px;font-size:11px;}
+td{padding:2px 7px;border-bottom:1px solid #e3e3e3;}
+td.n{text-align:right;font-variant-numeric:tabular-nums;}
+td.fw{font-weight:700;}
+td.sub{padding-left:18px;color:#444;}
+tr.m td{background:#dde3ea;font-weight:700;border-top:1px solid #8a96a3;}
+.muted{color:#888;text-align:center;padding:8px;}
+.tot{font-weight:700;background:#f2f2f2;}
+</style></head><body>
+<div class="toolbar"><button onclick="window.print()">Imprimir / Salvar em PDF</button><button onclick="window.close()">Fechar</button></div>
+<h1>Relatório de Débitos — ${esc(nome)}</h1>
+<div class="sub-info">Gerado em ${hoje} · mês de referência: ${esc(rotuloMes(d.atual))}</div>
+
+<div class="resumo">
+<div><div class="lbl">Saldo a pagar</div><div class="val" style="color:#8a1c1c">R$ ${brl(d.saldoGeral)}</div></div>
+<div><div class="lbl">Serviços pendentes</div><div class="val">R$ ${brl(d.totServPendente)}</div></div>
+<div><div class="lbl">Carro/parcelas futuras</div><div class="val">R$ ${brl(d.totFuturoParcelas)}</div></div>
+</div>
+
+<h2>SALDO A PAGAR — débitos até ${esc(rotuloMes(d.atual))}</h2>
+<table><thead><tr><th>MÊS</th><th style="text-align:right">DÉBITOS</th><th style="text-align:right">PAGO</th></tr></thead>
+<tbody>${linhasSaldo}</tbody>
+<tfoot><tr class="tot"><td>TOTAL</td><td class="n">${brl(d.totDebAcum)}</td><td class="n">${brl(d.totPagoAcum)}</td></tr><tr class="tot"><td colspan="2">SALDO A PAGAR</td><td class="n">${brl(d.saldoGeral)}</td></tr></tfoot>
+</table>
+
+<h2>SERVIÇOS PENDENTES</h2>
+<table><thead><tr><th>Nº OS</th><th>DATA</th><th>VEÍCULO/PLACA</th><th>DESCRIÇÃO</th><th style="text-align:right">TOTAL</th><th style="text-align:right">JÁ PAGO</th><th style="text-align:right">SALDO</th></tr></thead>
+<tbody>${linhasServicos}</tbody>
+<tfoot><tr class="tot"><td colspan="6">TOTAL SERVIÇOS PENDENTES</td><td class="n">${brl(d.totServPendente)}</td></tr></tfoot>
+</table>
+
+<h2>CARRO / PARCELAS — MESES SEGUINTES</h2>
+<table><thead><tr><th>DESCRIÇÃO / MÊS</th><th>VENCIMENTO</th><th style="text-align:right">VALOR</th></tr></thead>
+<tbody>${linhasFuturo}</tbody>
+<tfoot><tr class="tot"><td colspan="2">TOTAL PARCELAS FUTURAS</td><td class="n">${brl(d.totFuturoParcelas)}</td></tr></tfoot>
+</table>
+
+</body></html>`;
+}
+
 function exportarPdf(){
     const linhas = linhasExportacao().map(r => r.mes
         ? `<tr class="m"><td>${esc(r.descricao)}</td><td></td><td class="n">${brl(r.valor)}</td><td class="n">${brl(r.pago)}</td><td></td><td></td></tr>`
