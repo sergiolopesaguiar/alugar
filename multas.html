@@ -237,13 +237,18 @@
 
                 </div>
 
-                <!-- Cobrança de Terceiros: seleciona multas (Indicada SIM ou NÃO) e gera
-                     um relatório à parte com o valor final da cobrança. Recurso só de
-                     tela - não grava nada na tabela multas. -->
+                <!-- Cobrança de Terceiros: seleciona multas (Indicada SIM ou NÃO), gera
+                     um relatório à parte com o valor final da cobrança e, ao confirmar,
+                     registra a data de hoje na coluna "Cobrança Terceiro" de cada uma
+                     (some ao texto que já houver ali - não apaga nada). -->
                 <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
 
                     <button id="btnGerarRelatorioCobranca" class="btn btn-primary" onclick="gerarRelatorioCobranca()" disabled title="Gera um relatório, em aba separada, com as multas marcadas abaixo">
                         <i class="bi bi-receipt"></i> Gerar relatório de cobrança
+                    </button>
+
+                    <button id="btnConfirmarCobranca" class="btn btn-success" onclick="confirmarCobranca()" disabled title="Registra a data de hoje na coluna Cobrança Terceiro das multas do relatório gerado (habilita depois de gerar o relatório)">
+                        <i class="bi bi-check2-circle"></i> Confirmar
                     </button>
 
                     <button id="btnLimparSelecaoCobranca" class="btn btn-outline-secondary btn-sm d-none" onclick="limparSelecaoCobranca()">
@@ -325,7 +330,7 @@
 
 <script src="auth.js?v=3"></script>
 
-<script src="multas.js?v=6"></script>
+<script src="multas.js?v=7"></script>
 
 </body>
 

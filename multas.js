@@ -44,6 +44,20 @@ let multasSelecionadas = new Set();
 // quais linhas marcar/desmarcar sem precisar refazer o filtro.
 let listaExibidaAtual = [];
 
+// Ids exatos da última vez que gerarRelatorioCobranca() abriu o relatório
+// com sucesso. O botão "Confirmar" só fica habilitado enquanto isso não é
+// nulo (ver invalidarRelatorioGerado()) - assim só dá pra confirmar a data
+// de uma cobrança cujo relatório foi de fato gerado/revisado para a seleção
+// atual, nunca pra uma seleção que mudou depois de gerar o relatório.
+let ultimoRelatorioIds = null;
+
+// Qualquer mudança na seleção invalida o relatório gerado anteriormente
+// (se a seleção mudou, o relatório antigo não reflete mais o que será
+// confirmado).
+function invalidarRelatorioGerado(){
+    ultimoRelatorioIds = null;
+}
+
 // Só multas com Indicada = SIM ou NÃO têm fórmula de cobrança definida -
 // RECORREU e "(não informado)" não entram no relatório, então a caixa de
 // seleção fica desabilitada nelas.
@@ -72,6 +86,7 @@ function alternarSelecaoMulta(id, marcado){
     } else {
         multasSelecionadas.delete(id);
     }
+    invalidarRelatorioGerado();
     atualizarBarraCobranca();
     atualizarCheckboxTodos(listaExibidaAtual);
 }
@@ -89,6 +104,7 @@ function selecionarTodosVisiveis(marcado){
         }
     });
 
+    invalidarRelatorioGerado();
     renderizarLista(listaExibidaAtual);
 
 }
@@ -96,20 +112,24 @@ function selecionarTodosVisiveis(marcado){
 // Limpa toda a seleção da cobrança de terceiros (botão "Limpar seleção").
 function limparSelecaoCobranca(){
     multasSelecionadas.clear();
+    invalidarRelatorioGerado();
     renderizarLista(listaExibidaAtual);
 }
 
-// Atualiza o botão "Gerar relatório de cobrança", o botão "Limpar seleção"
-// e o contador, de acordo com quantas multas estão marcadas no momento.
+// Atualiza os botões "Gerar relatório de cobrança", "Confirmar" e "Limpar
+// seleção", e o contador, de acordo com quantas multas estão marcadas e se
+// o relatório da seleção atual já foi gerado.
 function atualizarBarraCobranca(){
 
     const qtd = multasSelecionadas.size;
 
     const btnGerar = document.getElementById('btnGerarRelatorioCobranca');
+    const btnConfirmar = document.getElementById('btnConfirmarCobranca');
     const btnLimpar = document.getElementById('btnLimparSelecaoCobranca');
     const contador = document.getElementById('contadorSelecaoCobranca');
 
     if(btnGerar) btnGerar.disabled = qtd === 0;
+    if(btnConfirmar) btnConfirmar.disabled = !ultimoRelatorioIds || ultimoRelatorioIds.length === 0;
     if(btnLimpar) btnLimpar.classList.toggle('d-none', qtd === 0);
     if(contador) contador.textContent = qtd > 0
         ? `${qtd} multa${qtd > 1 ? 's' : ''} selecionada${qtd > 1 ? 's' : ''}`
@@ -173,6 +193,65 @@ function gerarRelatorioCobranca(){
 
     janela.document.write(html);
     janela.document.close();
+
+    // Guarda exatamente quais multas entraram neste relatório - é isso que
+    // o botão "Confirmar" grava depois. Qualquer mudança na seleção a
+    // partir daqui invalida isso de novo (invalidarRelatorioGerado()).
+    ultimoRelatorioIds = selecionadas.map(m => m.id);
+    atualizarBarraCobranca();
+
+}
+
+// Chamada pelo botão "Confirmar" (só fica habilitado depois de gerar o
+// relatório de cobrança para a seleção atual, sem mudar a seleção depois).
+// Grava a data de hoje na coluna "Cobrança Terceiro" de cada multa que
+// estava nesse relatório, acrescentando ao que já houver escrito ali (não
+// apaga o texto antigo, ex: "B1") - assim a coluna passa a funcionar também
+// como um histórico, discriminado por data, de quando a cobrança foi
+// gerada/enviada para cada multa.
+async function confirmarCobranca(){
+
+    if(!ultimoRelatorioIds || ultimoRelatorioIds.length === 0){
+        alert('Gere o relatório de cobrança primeiro - o relatório precisa refletir a seleção atual antes de confirmar.');
+        return;
+    }
+
+    const alvos = multasCache.filter(m => ultimoRelatorioIds.includes(m.id));
+
+    if(alvos.length === 0){
+        alert('As multas deste relatório não existem mais - recarregue a página e tente de novo.');
+        invalidarRelatorioGerado();
+        atualizarBarraCobranca();
+        return;
+    }
+
+    const hoje = new Date().toLocaleDateString('pt-BR');
+
+    if(!confirm(`Confirmar a cobrança de ${alvos.length} multa${alvos.length > 1 ? 's' : ''}? Isso acrescenta a data de hoje (${hoje}) na coluna "Cobrança Terceiro" de cada uma.`)){
+        return;
+    }
+
+    const resultados = await Promise.all(alvos.map(m => {
+        const atual = (m.cobranca_terceiro || '').trim();
+        const novo = atual ? `${atual} | ${hoje}` : hoje;
+        return supabaseClient
+            .from('multas')
+            .update({cobranca_terceiro: novo})
+            .eq('id', m.id);
+    }));
+
+    const comErro = resultados.find(r => r.error);
+
+    invalidarRelatorioGerado();
+    multasSelecionadas.clear();
+
+    await carregar();
+
+    if(comErro){
+        alert('Algumas multas podem não ter sido atualizadas: ' + comErro.error.message);
+    } else {
+        alert(`Cobrança confirmada em ${alvos.length} multa${alvos.length > 1 ? 's' : ''} (${hoje}).`);
+    }
 
 }
 
@@ -307,6 +386,11 @@ async function carregar(){
     [...multasSelecionadas].forEach(id => {
         if(!idsValidos.has(id)) multasSelecionadas.delete(id);
     });
+
+    // Os dados podem ter mudado desde que o relatório foi gerado (outro
+    // usuário editou uma multa, por exemplo) - não deixa confirmar algo que
+    // não foi revisado nesta versão dos dados.
+    invalidarRelatorioGerado();
 
     popularFiltroPlaca();
     filtrarPorPlaca();
