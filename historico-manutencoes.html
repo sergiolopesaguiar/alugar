@@ -213,7 +213,7 @@
 
                     <div class="col-6 col-md-2">
                         <label class="form-label mb-0 small text-muted">Local</label>
-                        <input id="local" class="form-control" placeholder="Local/oficina">
+                        <input id="local" class="form-control" placeholder="Local/oficina" oninput="atualizarDicaErnani()">
                     </div>
 
                     <div class="col-12 col-md-3">
@@ -269,6 +269,12 @@
                     </div>
 
                 </div>
+
+                <div id="dicaErnaniOs" class="small text-primary d-none mb-2">
+                    <i class="bi bi-info-circle"></i> Local "ERNANI": ao incluir este serviço, você poderá cadastrar automaticamente uma OS em Controle Ernani Veículos &gt; Serviços Pendentes.
+                </div>
+
+                <div id="avisoHistorico" class="alert py-1 px-2 small d-none mb-2"></div>
 
                 <div class="d-flex gap-2 flex-wrap">
                     <button id="btnSalvar" class="btn btn-success botao-salvar" onclick="salvar()">
@@ -398,7 +404,7 @@
 
 <script src="auth.js?v=3"></script>
 
-<script src="historico-manutencoes.js?v=6"></script>
+<script src="historico-manutencoes.js?v=7"></script>
 
 </body>
 

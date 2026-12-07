@@ -36,6 +36,17 @@
 // a_cobrar direto dali). carregarACobrar()/renderizarACobrar() cuidam da
 // consulta e do desenho dessa aba; a contagem aparece como badge no botão
 // da aba.
+//
+// Regra "Local = ERNANI" (2026-12): quando o campo Local do lançamento é
+// exatamente "ERNANI" ou "ERNANI VEICULOS" (sem distinguir maiúsculas,
+// acento ou espaços nas pontas - localEhErnani()), ao INCLUIR um serviço
+// novo (não ao editar um já existente) o sistema pede o nº da OS e, se
+// informado, cadastra automaticamente essa OS em "Serviços Pendentes" do
+// Controle Ernani Veículos (tabela ernani_servicos, mesmo fornecedor
+// ERNANI usado naquela tela - localizado por nome, não por id fixo).
+// Exige que o campo Valor esteja preenchido (senão não há o que cobrar).
+// Um aviso visual (#dicaErnaniOs) aparece embaixo do formulário assim que
+// o usuário digita "ERNANI" no campo Local, antes mesmo de salvar.
 
 //
 // Alertas automáticos de manutenção (verificarNecessidadeManutencao e
@@ -360,6 +371,146 @@ async function marcarComoCobrado(id){
 
 }
 
+// ---------------------------------------------------------------------
+// Regra "Local = ERNANI" -> cadastro automático de OS em Controle Ernani
+// Veículos (ver comentário no topo do arquivo).
+
+function localEhErnani(local){
+    const l = String(local || '').trim().toUpperCase();
+    return l === 'ERNANI' || l === 'ERNANI VEICULOS' || l === 'ERNANI VEÍCULOS';
+}
+
+// Mostra/esconde a dica embaixo do formulário assim que o usuário digita
+// "ERNANI" no campo Local, antes de salvar.
+function atualizarDicaErnani(){
+    const dica = document.getElementById('dicaErnaniOs');
+    if(!dica){ return; }
+    dica.classList.toggle('d-none', !localEhErnani(document.getElementById('local').value));
+}
+
+function mostrarAvisoHistorico(texto, tipo){
+    const el = document.getElementById('avisoHistorico');
+    if(!el){ return; }
+    el.className = 'alert py-1 px-2 small mb-2 alert-' + (tipo || 'info');
+    el.textContent = texto;
+    el.classList.remove('d-none');
+    clearTimeout(mostrarAvisoHistorico._t);
+    mostrarAvisoHistorico._t = setTimeout(() => el.classList.add('d-none'), 9000);
+}
+
+// Id do fornecedor ERNANI em cadastro de Fornecedores, localizado por nome
+// (mesmo critério usado em controle-ernani.js) e guardado em cache nesta
+// página - evita consultar de novo a cada serviço incluído.
+let ernaniFornecedorId = null;
+
+async function obterFornecedorErnaniId(){
+    if(ernaniFornecedorId){ return ernaniFornecedorId; }
+    const {data, error} = await supabaseClient
+        .from('fornecedores')
+        .select('id, nome')
+        .ilike('nome', '%ERNANI%')
+        .limit(1);
+    if(error || !data || !data.length){ return null; }
+    ernaniFornecedorId = data[0].id;
+    return ernaniFornecedorId;
+}
+
+// Chamada só ao INCLUIR um serviço novo (não ao editar) com Local = ERNANI.
+// Pede o nº da OS e, se informado (e não duplicado para este fornecedor),
+// cadastra automaticamente em ernani_servicos - mesmas colunas usadas pelo
+// formulário "SERVIÇOS PENDENTES" de controle-ernani.js.
+async function registrarOsErnaniAutomatica(dados, veiculoId){
+
+    if(!dados.valor){
+        mostrarAvisoHistorico('Serviço registrado no histórico. Para cadastrar automaticamente a OS em Controle Ernani Veículos, informe também o campo Valor.', 'info');
+        return;
+    }
+
+    const fornecedorId = await obterFornecedorErnaniId();
+    if(!fornecedorId){
+        mostrarAvisoHistorico('Serviço registrado no histórico, mas não foi possível localizar o terceiro "ERNANI" no cadastro de Fornecedores para gerar a OS automaticamente. Cadastre manualmente em Controle Ernani Veículos.', 'warning');
+        return;
+    }
+
+    const info = veiculosInfo[veiculoId] || {};
+
+    let numero = prompt('Local "ERNANI": informe o nº da OS para registrar automaticamente em Controle Ernani Veículos > Serviços Pendentes (deixe em branco para não registrar agora):', '');
+
+    if(numero === null || !numero.trim()){
+        if(numero !== null){
+            mostrarAvisoHistorico('Serviço registrado no histórico, mas a OS não foi cadastrada em Controle Ernani Veículos (nº da OS não informado). Você pode cadastrar depois por lá.', 'warning');
+        }
+        return;
+    }
+
+    numero = numero.trim();
+
+    // Evita duplicar o nº da OS para o mesmo fornecedor (mesma checagem de
+    // controle-ernani.js); tenta até 3 vezes antes de desistir.
+    for(let tentativas = 0; tentativas < 3; tentativas++){
+
+        const {data: existentes} = await supabaseClient
+            .from('ernani_servicos')
+            .select('id')
+            .eq('fornecedor_id', fornecedorId)
+            .eq('numero_os', numero)
+            .limit(1);
+
+        if(!existentes || !existentes.length){
+            break;
+        }
+
+        numero = prompt(`Já existe uma OS "${numero}" cadastrada para ERNANI em Controle Ernani Veículos. Informe outro número (ou deixe em branco para não cadastrar agora):`, '');
+
+        if(numero === null || !numero.trim()){
+            mostrarAvisoHistorico('Serviço registrado no histórico, mas a OS não foi cadastrada em Controle Ernani Veículos (número já existente). Cadastre manualmente por lá com outro número.', 'warning');
+            return;
+        }
+
+        numero = numero.trim();
+
+    }
+
+    const dadosOs = {
+        fornecedor_id: fornecedorId,
+        numero_os: numero,
+        data: dados.data || null,
+        veiculo_id: Number(veiculoId),
+        veiculo: info.descricao || null,
+        placa: info.placa || null,
+        descricao: dados.servico || null,
+        valor_total: dados.valor,
+        valor_pago_inicial: 0,
+        criado_por: (localStorage.getItem('usuarioLogado') || '') + ' (via Histórico de Veículos)'
+    };
+
+    const {data: inserida, error} = await supabaseClient
+        .from('ernani_servicos')
+        .insert(dadosOs)
+        .select('id')
+        .single();
+
+    if(error){
+        mostrarAvisoHistorico('Serviço registrado no histórico, mas houve um erro ao cadastrar a OS em Controle Ernani Veículos: ' + error.message, 'danger');
+        return;
+    }
+
+    // Falha no histórico de Controle Ernani não deve incomodar o usuário
+    // aqui; só avisa no console (mesmo padrão de registrarHistorico em
+    // controle-ernani.js).
+    const {error: erroHist} = await supabaseClient.from('ernani_historico').insert({
+        servico_id: inserida.id,
+        fornecedor_id: String(fornecedorId),
+        acao: 'cadastrou OS (via Histórico de Veículos)',
+        usuario: localStorage.getItem('usuarioLogado') || '',
+        depois: dadosOs
+    });
+    if(erroHist){ console.warn('Histórico do Controle Ernani não gravado:', erroHist.message); }
+
+    mostrarAvisoHistorico(`OS ${numero} cadastrada automaticamente em Controle Ernani Veículos > Serviços Pendentes.`, 'success');
+
+}
+
 async function editar(id){
 
     const {data, error} = await supabaseClient
@@ -390,6 +541,8 @@ async function editar(id){
     document.getElementById('btnSalvar').textContent = 'Atualizar';
     document.getElementById('btnCancelar').classList.remove('d-none');
 
+    atualizarDicaErnani();
+
     document.getElementById('data').focus();
 
 }
@@ -412,6 +565,8 @@ function cancelarEdicao(){
 
     document.getElementById('btnSalvar').textContent = 'Incluir Serviço';
     document.getElementById('btnCancelar').classList.add('d-none');
+
+    atualizarDicaErnani();
 
 }
 
@@ -686,6 +841,12 @@ async function salvar(){
         if(!error && dados.km && resultado.data){
             await verificarNecessidadeManutencao(dados.veiculo_id, dados.km, resultado.data.id);
             await verificarNecessidadeManutencaoCorreia(dados.veiculo_id, dados.km, resultado.data.id);
+        }
+
+        // Regra "Local = ERNANI": só ao incluir um serviço novo, nunca ao
+        // editar um já existente (evita cadastrar a mesma OS duas vezes).
+        if(!error && resultado.data && localEhErnani(dados.local)){
+            await registrarOsErnaniAutomatica(dados, dados.veiculo_id);
         }
 
     }
