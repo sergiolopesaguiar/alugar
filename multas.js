@@ -330,6 +330,183 @@ function montarHtmlRelatorioCobranca(linhas, total){
 
 }
 
+// ---------------------------------------------------------------- confirmação de recebimento por WhatsApp
+//
+// Pedido do Sérgio (2026-12-08): confirmar por WhatsApp que o e-mail da
+// multa foi recebido. Diferente da seleção de cobrança de terceiros acima,
+// aqui QUALQUER multa pode ser selecionada (não só Indicada SIM/NÃO) - a
+// confirmação de recebimento de e-mail não depende de a multa já ter sido
+// decidida como indicada ou não. Por isso é uma seleção e uma caixa de
+// seleção totalmente separadas (multasSelecionadasWhats), em vez de
+// reaproveitar multasSelecionadas: evita qualquer risco de uma multa
+// RECORREU/"(não informado)" acabar entrando no relatório de cobrança só
+// porque foi marcada para o WhatsApp.
+let multasSelecionadasWhats = new Set();
+
+function alternarSelecaoWhats(id, marcado){
+    if(marcado){
+        multasSelecionadasWhats.add(id);
+    } else {
+        multasSelecionadasWhats.delete(id);
+    }
+    atualizarBarraWhats();
+    atualizarCheckboxTodosWhats(listaExibidaAtual);
+}
+
+// Caixa de seleção do cabeçalho: marca/desmarca todas as multas visíveis no
+// momento (sem restrição de Indicada, ao contrário da de cobrança).
+function selecionarTodosVisiveisWhats(marcado){
+
+    (listaExibidaAtual || []).forEach(m => {
+        if(marcado){
+            multasSelecionadasWhats.add(m.id);
+        } else {
+            multasSelecionadasWhats.delete(m.id);
+        }
+    });
+
+    renderizarLista(listaExibidaAtual);
+
+}
+
+function limparSelecaoWhats(){
+    multasSelecionadasWhats.clear();
+    renderizarLista(listaExibidaAtual);
+}
+
+function atualizarBarraWhats(){
+
+    const qtd = multasSelecionadasWhats.size;
+
+    const btn = document.getElementById('btnWhatsappConfirmacao');
+    const btnLimpar = document.getElementById('btnLimparSelecaoWhats');
+    const contador = document.getElementById('contadorSelecaoWhats');
+
+    if(btn) btn.disabled = qtd === 0;
+    if(btnLimpar) btnLimpar.classList.toggle('d-none', qtd === 0);
+    if(contador) contador.textContent = qtd > 0
+        ? `${qtd} multa${qtd > 1 ? 's' : ''} selecionada${qtd > 1 ? 's' : ''}`
+        : '';
+
+}
+
+function atualizarCheckboxTodosWhats(lista){
+
+    const chk = document.getElementById('selecionarTodosWhats');
+    if(!chk) return;
+
+    const todas = lista || [];
+
+    if(todas.length === 0){
+        chk.checked = false;
+        chk.indeterminate = false;
+        chk.disabled = true;
+        return;
+    }
+
+    chk.disabled = false;
+    const marcadas = todas.filter(m => multasSelecionadasWhats.has(m.id)).length;
+    chk.checked = marcadas === todas.length;
+    chk.indeterminate = marcadas > 0 && marcadas < todas.length;
+
+}
+
+// Monta a mensagem de confirmação de recebimento. Formatos:
+// - 1 multa: frase exata pedida pelo Sérgio.
+// - Várias multas do MESMO veículo: uma frase só, infrações separadas por
+//   vírgula (e "e" antes da última).
+// - Várias multas de veículos DIFERENTES: uma lista, uma linha por multa
+//   com sua própria placa (não dá pra usar "do veículo de placa X" no
+//   singular quando há mais de uma placa envolvida).
+function montarMensagemWhatsapp(selecionadas){
+
+    const linhas = selecionadas.map(m => ({
+        infracao: m.numero_auto || '(sem código)',
+        placa: m.veiculos?.placa || '(sem placa)'
+    }));
+
+    if(linhas.length === 1){
+        const l = linhas[0];
+        return `Por favor confirme o recebimento do e-mail referente à infração nº ${l.infracao}, do veículo de placa ${l.placa}. Você recebeu?`;
+    }
+
+    const placasUnicas = [...new Set(linhas.map(l => l.placa))];
+
+    if(placasUnicas.length === 1){
+        const numeros = linhas.map(l => l.infracao);
+        const listaNumeros = numeros.length === 1
+            ? numeros[0]
+            : numeros.slice(0, -1).join(', ') + ' e ' + numeros[numeros.length - 1];
+        return `Por favor confirme o recebimento dos e-mails referentes às infrações nº ${listaNumeros}, do veículo de placa ${placasUnicas[0]}. Você recebeu?`;
+    }
+
+    const detalhes = linhas.map(l => `- Infração nº ${l.infracao}, veículo placa ${l.placa}`).join('\n');
+    return `Por favor confirme o recebimento dos e-mails referentes às seguintes infrações:\n${detalhes}\nVocê recebeu?`;
+
+}
+
+// Botão verde do WhatsApp: abre o WhatsApp (wa.me, sem número - o Sérgio
+// escolhe o contato de dentro do próprio WhatsApp) já com a mensagem de
+// confirmação preenchida, a partir das multas marcadas na coluna de
+// seleção do WhatsApp. Como não há como o sistema saber se a mensagem foi
+// de fato enviada (abre em outra aba/app), pedimos uma confirmação
+// explícita logo depois de abrir - só aí a Data Email é gravada.
+function confirmarRecebimentoWhatsapp(){
+
+    const selecionadas = multasCache.filter(m => multasSelecionadasWhats.has(m.id));
+
+    if(selecionadas.length === 0){
+        alert('Selecione pelo menos uma multa para confirmar o recebimento por WhatsApp.');
+        return;
+    }
+
+    const mensagem = montarMensagemWhatsapp(selecionadas);
+    const url = 'https://wa.me/?text=' + encodeURIComponent(mensagem);
+
+    const janela = window.open(url, '_blank');
+    if(!janela){
+        alert('O navegador bloqueou a abertura do WhatsApp. Permita pop-ups para este site e tente de novo.');
+        return;
+    }
+
+    const hoje = new Date().toLocaleDateString('pt-BR');
+
+    if(!confirm(`A mensagem foi enviada no WhatsApp? Confirmando, a Data Email de ${selecionadas.length} multa${selecionadas.length > 1 ? 's' : ''} será atualizada para hoje (${hoje}).`)){
+        return;
+    }
+
+    atualizarDataEmailSelecionadas(selecionadas);
+
+}
+
+// Grava a data de hoje (formato ISO, AAAA-MM-DD, igual às outras colunas de
+// data da tabela - a exibição em DD/MM/AAAA já é feita por renderizarLista)
+// na coluna "Data Email" de cada multa confirmada por WhatsApp.
+async function atualizarDataEmailSelecionadas(selecionadas){
+
+    const hojeIso = new Date().toISOString().slice(0, 10);
+
+    const resultados = await Promise.all(selecionadas.map(m =>
+        supabaseClient
+            .from('multas')
+            .update({data_email: hojeIso})
+            .eq('id', m.id)
+    ));
+
+    const comErro = resultados.find(r => r.error);
+
+    multasSelecionadasWhats.clear();
+
+    await carregar();
+
+    if(comErro){
+        alert('Algumas multas podem não ter tido a Data Email atualizada: ' + comErro.error.message);
+    } else {
+        alert(`Data Email atualizada para hoje em ${selecionadas.length} multa${selecionadas.length > 1 ? 's' : ''}.`);
+    }
+
+}
+
 // Preenche o <select> de veículos, mostrando Placa - Fabricante Modelo.
 // (mesma função usada em atividades.js, com o acréscimo do renavam)
 async function carregarVeiculos(){
@@ -385,6 +562,9 @@ async function carregar(){
     const idsValidos = new Set(multasCache.map(m => m.id));
     [...multasSelecionadas].forEach(id => {
         if(!idsValidos.has(id)) multasSelecionadas.delete(id);
+    });
+    [...multasSelecionadasWhats].forEach(id => {
+        if(!idsValidos.has(id)) multasSelecionadasWhats.delete(id);
     });
 
     // Os dados podem ter mudado desde que o relatório foi gerado (outro
@@ -479,10 +659,15 @@ function renderizarLista(lista){
             ? 'Selecionar para o relatório de cobrança de terceiros'
             : 'Só multas com Indicada SIM ou NÃO podem entrar no relatório de cobrança de terceiros';
 
+        const marcadoWhats = multasSelecionadasWhats.has(m.id);
+
         html += `
         <tr>
             <td>
                 <input type="checkbox" class="form-check-input" ${marcado ? 'checked' : ''} ${elegivel ? '' : 'disabled'} title="${tituloCheckbox}" onchange="alternarSelecaoMulta(${m.id}, this.checked)">
+            </td>
+            <td class="text-center">
+                <input type="checkbox" class="form-check-input" ${marcadoWhats ? 'checked' : ''} title="Selecionar para confirmação de recebimento por WhatsApp" onchange="alternarSelecaoWhats(${m.id}, this.checked)">
             </td>
             <td>${m.id}</td>
             <td>${veiculo}</td>
@@ -510,6 +695,8 @@ function renderizarLista(lista){
 
     atualizarCheckboxTodos(listaExibidaAtual);
     atualizarBarraCobranca();
+    atualizarCheckboxTodosWhats(listaExibidaAtual);
+    atualizarBarraWhats();
 
 }
 
