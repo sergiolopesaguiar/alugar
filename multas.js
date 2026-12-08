@@ -666,9 +666,6 @@ function renderizarLista(lista){
             <td>
                 <input type="checkbox" class="form-check-input" ${marcado ? 'checked' : ''} ${elegivel ? '' : 'disabled'} title="${tituloCheckbox}" onchange="alternarSelecaoMulta(${m.id}, this.checked)">
             </td>
-            <td class="text-center">
-                <input type="checkbox" class="form-check-input" ${marcadoWhats ? 'checked' : ''} title="Selecionar para confirmação de recebimento por WhatsApp" onchange="alternarSelecaoWhats(${m.id}, this.checked)">
-            </td>
             <td>${m.id}</td>
             <td>${veiculo}</td>
             <td>${m.numero_auto ?? ''}</td>
@@ -681,7 +678,10 @@ function renderizarLista(lista){
             <td>${m.cobranca_terceiro ?? ''}</td>
             <td>${m.observacao ?? ''}</td>
             <td>
-                <div class="d-flex gap-1">
+                <div class="d-flex gap-1 align-items-center">
+                    <div class="form-check m-0 d-flex align-items-center" title="Selecionar para confirmação de recebimento por WhatsApp">
+                        <input type="checkbox" class="form-check-input m-0" ${marcadoWhats ? 'checked' : ''} onchange="alternarSelecaoWhats(${m.id}, this.checked)">
+                    </div>
                     <button class="btn btn-sm btn-outline-primary" title="Editar" onclick="editar(${m.id})"><i class="bi bi-pencil-square"></i></button>
                     <button class="btn btn-sm btn-outline-danger" title="Excluir" onclick="excluir(${m.id})"><i class="bi bi-trash"></i></button>
                 </div>
