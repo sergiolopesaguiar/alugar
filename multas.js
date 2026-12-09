@@ -59,8 +59,15 @@ function invalidarRelatorioGerado(){
 }
 
 // Só multas com Indicada = SIM ou NÃO têm fórmula de cobrança definida -
-// RECORREU e "(não informado)" não entram no relatório, então a caixa de
-// seleção fica desabilitada nelas.
+// RECORREU e "(não informado)" não entram no relatório de cobrança de
+// terceiros. Até 2026-12-08 isso desabilitava a própria caixa de seleção
+// para essas multas; a pedido do Sérgio (2026-12-09) a seleção passou a ser
+// única (também usada para o WhatsApp) e sem nenhuma restrição - qualquer
+// multa pode ser marcada. cobrancaElegivel() agora só é usada para validar
+// na hora de GERAR o relatório (ver gerarRelatorioCobranca()): se alguma
+// multa inelegível estiver selecionada, a geração é bloqueada com um aviso
+// pedindo pra desmarcá-la antes (ela continua liberada pra confirmação por
+// WhatsApp normalmente).
 function cobrancaElegivel(m){
     return m.indicada === 'SIM' || m.indicada === 'NÃO';
 }
@@ -92,11 +99,12 @@ function alternarSelecaoMulta(id, marcado){
 }
 
 // Caixa de seleção do cabeçalho da tabela: marca ou desmarca de uma vez
-// todas as multas elegíveis (Indicada SIM ou NÃO) que estão visíveis no
-// momento (respeitando o filtro por placa).
+// todas as multas visíveis no momento (respeitando o filtro por placa),
+// sem nenhuma restrição de Indicada - serve tanto pra cobrança de terceiros
+// quanto pro WhatsApp.
 function selecionarTodosVisiveis(marcado){
 
-    listaExibidaAtual.filter(cobrancaElegivel).forEach(m => {
+    (listaExibidaAtual || []).forEach(m => {
         if(marcado){
             multasSelecionadas.add(m.id);
         } else {
@@ -116,20 +124,23 @@ function limparSelecaoCobranca(){
     renderizarLista(listaExibidaAtual);
 }
 
-// Atualiza os botões "Gerar relatório de cobrança", "Confirmar" e "Limpar
-// seleção", e o contador, de acordo com quantas multas estão marcadas e se
-// o relatório da seleção atual já foi gerado.
+// Atualiza os botões "Gerar relatório de cobrança", "Confirmar",
+// "Confirmar recebimento (WhatsApp)" e "Limpar seleção", e o contador, de
+// acordo com quantas multas estão marcadas (seleção única, sem restrição de
+// Indicada) e se o relatório da seleção atual já foi gerado.
 function atualizarBarraCobranca(){
 
     const qtd = multasSelecionadas.size;
 
     const btnGerar = document.getElementById('btnGerarRelatorioCobranca');
     const btnConfirmar = document.getElementById('btnConfirmarCobranca');
+    const btnWhats = document.getElementById('btnWhatsappConfirmacao');
     const btnLimpar = document.getElementById('btnLimparSelecaoCobranca');
     const contador = document.getElementById('contadorSelecaoCobranca');
 
     if(btnGerar) btnGerar.disabled = qtd === 0;
     if(btnConfirmar) btnConfirmar.disabled = !ultimoRelatorioIds || ultimoRelatorioIds.length === 0;
+    if(btnWhats) btnWhats.disabled = qtd === 0;
     if(btnLimpar) btnLimpar.classList.toggle('d-none', qtd === 0);
     if(contador) contador.textContent = qtd > 0
         ? `${qtd} multa${qtd > 1 ? 's' : ''} selecionada${qtd > 1 ? 's' : ''}`
@@ -138,15 +149,16 @@ function atualizarBarraCobranca(){
 }
 
 // Ajusta o estado (marcada / parcialmente marcada / desabilitada) da caixa
-// de seleção do cabeçalho, de acordo com a lista atualmente exibida.
+// de seleção do cabeçalho, de acordo com a lista atualmente exibida. Sem
+// restrição de Indicada - considera todas as multas visíveis.
 function atualizarCheckboxTodos(lista){
 
     const chkTodos = document.getElementById('selecionarTodosMultas');
     if(!chkTodos) return;
 
-    const elegiveis = (lista || []).filter(cobrancaElegivel);
+    const todas = lista || [];
 
-    if(elegiveis.length === 0){
+    if(todas.length === 0){
         chkTodos.checked = false;
         chkTodos.indeterminate = false;
         chkTodos.disabled = true;
@@ -154,9 +166,9 @@ function atualizarCheckboxTodos(lista){
     }
 
     chkTodos.disabled = false;
-    const marcados = elegiveis.filter(m => multasSelecionadas.has(m.id)).length;
-    chkTodos.checked = marcados === elegiveis.length;
-    chkTodos.indeterminate = marcados > 0 && marcados < elegiveis.length;
+    const marcados = todas.filter(m => multasSelecionadas.has(m.id)).length;
+    chkTodos.checked = marcados === todas.length;
+    chkTodos.indeterminate = marcados > 0 && marcados < todas.length;
 
 }
 
@@ -167,7 +179,19 @@ function gerarRelatorioCobranca(){
     const selecionadas = multasCache.filter(m => multasSelecionadas.has(m.id));
 
     if(selecionadas.length === 0){
-        alert('Selecione pelo menos uma multa (Indicada SIM ou NÃO) para gerar o relatório.');
+        alert('Selecione pelo menos uma multa para gerar o relatório.');
+        return;
+    }
+
+    // A seleção é única (serve também pro WhatsApp) e não tem mais restrição
+    // de Indicada - mas a fórmula de cobrança só está definida para SIM/NÃO.
+    // Em vez de deixar essas multas entrarem erradas no relatório, bloqueia
+    // a geração e pede pra desmarcá-las primeiro (elas continuam liberadas
+    // pra confirmação por WhatsApp normalmente).
+    const inelegiveis = selecionadas.filter(m => !cobrancaElegivel(m));
+    if(inelegiveis.length > 0){
+        const idsTexto = inelegiveis.map(m => m.id).join(', ');
+        alert(`Não é possível gerar o relatório de cobrança: ${inelegiveis.length} multa${inelegiveis.length > 1 ? 's' : ''} selecionada${inelegiveis.length > 1 ? 's' : ''} (ID ${idsTexto}) está${inelegiveis.length > 1 ? 'ão' : ''} com Indicada RECORREU ou sem informação - só SIM ou NÃO têm fórmula de cobrança definida. Desmarque essa${inelegiveis.length > 1 ? 's' : ''} multa${inelegiveis.length > 1 ? 's' : ''} para gerar o relatório. Se a intenção era só confirmar o recebimento por WhatsApp, use o botão "Confirmar recebimento (WhatsApp)" com a seleção atual, sem gerar o relatório.`);
         return;
     }
 
@@ -333,83 +357,15 @@ function montarHtmlRelatorioCobranca(linhas, total){
 // ---------------------------------------------------------------- confirmação de recebimento por WhatsApp
 //
 // Pedido do Sérgio (2026-12-08): confirmar por WhatsApp que o e-mail da
-// multa foi recebido. Diferente da seleção de cobrança de terceiros acima,
-// aqui QUALQUER multa pode ser selecionada (não só Indicada SIM/NÃO) - a
-// confirmação de recebimento de e-mail não depende de a multa já ter sido
-// decidida como indicada ou não. Por isso é uma seleção e uma caixa de
-// seleção totalmente separadas (multasSelecionadasWhats), em vez de
-// reaproveitar multasSelecionadas: evita qualquer risco de uma multa
-// RECORREU/"(não informado)" acabar entrando no relatório de cobrança só
-// porque foi marcada para o WhatsApp.
-let multasSelecionadasWhats = new Set();
-
-function alternarSelecaoWhats(id, marcado){
-    if(marcado){
-        multasSelecionadasWhats.add(id);
-    } else {
-        multasSelecionadasWhats.delete(id);
-    }
-    atualizarBarraWhats();
-    atualizarCheckboxTodosWhats(listaExibidaAtual);
-}
-
-// Caixa de seleção do cabeçalho: marca/desmarca todas as multas visíveis no
-// momento (sem restrição de Indicada, ao contrário da de cobrança).
-function selecionarTodosVisiveisWhats(marcado){
-
-    (listaExibidaAtual || []).forEach(m => {
-        if(marcado){
-            multasSelecionadasWhats.add(m.id);
-        } else {
-            multasSelecionadasWhats.delete(m.id);
-        }
-    });
-
-    renderizarLista(listaExibidaAtual);
-
-}
-
-function limparSelecaoWhats(){
-    multasSelecionadasWhats.clear();
-    renderizarLista(listaExibidaAtual);
-}
-
-function atualizarBarraWhats(){
-
-    const qtd = multasSelecionadasWhats.size;
-
-    const btn = document.getElementById('btnWhatsappConfirmacao');
-    const btnLimpar = document.getElementById('btnLimparSelecaoWhats');
-    const contador = document.getElementById('contadorSelecaoWhats');
-
-    if(btn) btn.disabled = qtd === 0;
-    if(btnLimpar) btnLimpar.classList.toggle('d-none', qtd === 0);
-    if(contador) contador.textContent = qtd > 0
-        ? `${qtd} multa${qtd > 1 ? 's' : ''} selecionada${qtd > 1 ? 's' : ''}`
-        : '';
-
-}
-
-function atualizarCheckboxTodosWhats(lista){
-
-    const chk = document.getElementById('selecionarTodosWhats');
-    if(!chk) return;
-
-    const todas = lista || [];
-
-    if(todas.length === 0){
-        chk.checked = false;
-        chk.indeterminate = false;
-        chk.disabled = true;
-        return;
-    }
-
-    chk.disabled = false;
-    const marcadas = todas.filter(m => multasSelecionadasWhats.has(m.id)).length;
-    chk.checked = marcadas === todas.length;
-    chk.indeterminate = marcadas > 0 && marcadas < todas.length;
-
-}
+// multa foi recebido. Na primeira versão isso usava uma seleção própria,
+// separada da seleção de cobrança de terceiros (porque o WhatsApp não tinha
+// a restrição de Indicada SIM/NÃO). A pedido do Sérgio (2026-12-09), as duas
+// seleções foram unificadas: agora existe só UMA caixa de seleção por linha
+// (multasSelecionadas, a mesma de cobrança de terceiros) e ela não tem mais
+// nenhuma restrição de Indicada - qualquer multa pode ser marcada. Quem
+// ainda depende de Indicada SIM/NÃO é só a geração do relatório de cobrança
+// (ver cobrancaElegivel() e a validação em gerarRelatorioCobranca()); o
+// WhatsApp usa a seleção inteira, sem filtro nenhum.
 
 // Monta a mensagem de confirmação de recebimento. Formatos:
 // - 1 multa: frase exata pedida pelo Sérgio.
@@ -447,13 +403,13 @@ function montarMensagemWhatsapp(selecionadas){
 
 // Botão verde do WhatsApp: abre o WhatsApp (wa.me, sem número - o Sérgio
 // escolhe o contato de dentro do próprio WhatsApp) já com a mensagem de
-// confirmação preenchida, a partir das multas marcadas na coluna de
-// seleção do WhatsApp. Como não há como o sistema saber se a mensagem foi
-// de fato enviada (abre em outra aba/app), pedimos uma confirmação
-// explícita logo depois de abrir - só aí a Data Email é gravada.
+// confirmação preenchida, a partir das multas marcadas na seleção (a mesma
+// usada pela cobrança de terceiros). Como não há como o sistema saber se a
+// mensagem foi de fato enviada (abre em outra aba/app), pedimos uma
+// confirmação explícita logo depois de abrir - só aí a Data Email é gravada.
 function confirmarRecebimentoWhatsapp(){
 
-    const selecionadas = multasCache.filter(m => multasSelecionadasWhats.has(m.id));
+    const selecionadas = multasCache.filter(m => multasSelecionadas.has(m.id));
 
     if(selecionadas.length === 0){
         alert('Selecione pelo menos uma multa para confirmar o recebimento por WhatsApp.');
@@ -495,7 +451,8 @@ async function atualizarDataEmailSelecionadas(selecionadas){
 
     const comErro = resultados.find(r => r.error);
 
-    multasSelecionadasWhats.clear();
+    invalidarRelatorioGerado();
+    multasSelecionadas.clear();
 
     await carregar();
 
@@ -562,9 +519,6 @@ async function carregar(){
     const idsValidos = new Set(multasCache.map(m => m.id));
     [...multasSelecionadas].forEach(id => {
         if(!idsValidos.has(id)) multasSelecionadas.delete(id);
-    });
-    [...multasSelecionadasWhats].forEach(id => {
-        if(!idsValidos.has(id)) multasSelecionadasWhats.delete(id);
     });
 
     // Os dados podem ter mudado desde que o relatório foi gerado (outro
@@ -653,18 +607,13 @@ function renderizarLista(lista){
         const indicadaCor = m.indicada === 'SIM' ? 'bg-success' : (m.indicada === 'RECORREU' ? 'bg-warning text-dark' : 'bg-secondary');
         const indicadaBadge = m.indicada ? `<span class="badge ${indicadaCor}">${m.indicada}</span>` : '';
 
-        const elegivel = cobrancaElegivel(m);
         const marcado = multasSelecionadas.has(m.id);
-        const tituloCheckbox = elegivel
-            ? 'Selecionar para o relatório de cobrança de terceiros'
-            : 'Só multas com Indicada SIM ou NÃO podem entrar no relatório de cobrança de terceiros';
-
-        const marcadoWhats = multasSelecionadasWhats.has(m.id);
+        const tituloCheckbox = 'Selecionar esta multa (para o relatório de cobrança de terceiros e/ou confirmação por WhatsApp)';
 
         html += `
         <tr>
             <td>
-                <input type="checkbox" class="form-check-input" ${marcado ? 'checked' : ''} ${elegivel ? '' : 'disabled'} title="${tituloCheckbox}" onchange="alternarSelecaoMulta(${m.id}, this.checked)">
+                <input type="checkbox" class="form-check-input" ${marcado ? 'checked' : ''} title="${tituloCheckbox}" onchange="alternarSelecaoMulta(${m.id}, this.checked)">
             </td>
             <td>${m.id}</td>
             <td>${veiculo}</td>
@@ -679,10 +628,6 @@ function renderizarLista(lista){
             <td>${m.observacao ?? ''}</td>
             <td>
                 <div class="d-flex gap-1 align-items-center">
-                    <div class="form-check m-0 d-flex align-items-center gap-1" title="Selecionar para confirmação de recebimento por WhatsApp">
-                        <input type="checkbox" class="form-check-input m-0" ${marcadoWhats ? 'checked' : ''} onchange="alternarSelecaoWhats(${m.id}, this.checked)">
-                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="13" height="13" fill="#25D366"><path d="M13.601 2.326A7.854 7.854 0 0 0 7.994 0C3.627 0 .068 3.558.064 7.926c0 1.399.366 2.76 1.057 3.965L0 16l4.204-1.102a7.933 7.933 0 0 0 3.79.965h.004c4.368 0 7.926-3.558 7.93-7.93A7.898 7.898 0 0 0 13.6 2.326zM7.994 14.521a6.573 6.573 0 0 1-3.356-.92l-.24-.144-2.494.654.666-2.433-.156-.251a6.56 6.56 0 0 1-1.007-3.505c0-3.626 2.957-6.584 6.591-6.584a6.56 6.56 0 0 1 4.66 1.931 6.557 6.557 0 0 1 1.928 4.66c-.004 3.639-2.961 6.592-6.592 6.592zm3.615-4.934c-.197-.099-1.17-.578-1.353-.646-.182-.065-.315-.099-.445.099-.133.197-.513.646-.627.775-.114.133-.233.148-.43.05-.197-.1-.836-.308-1.592-.985-.59-.525-.985-1.175-1.103-1.372-.114-.198-.011-.304.088-.403.087-.088.197-.232.296-.346.1-.114.133-.198.198-.33.065-.134.034-.248-.015-.347-.05-.099-.445-1.076-.612-1.47-.16-.389-.323-.335-.445-.34-.114-.007-.247-.007-.38-.007a.729.729 0 0 0-.529.247c-.182.198-.691.677-.691 1.654 0 .977.71 1.916.81 2.049.098.133 1.394 2.132 3.383 2.992.47.205.84.326 1.129.418.475.152.904.129 1.246.08.38-.058 1.171-.48 1.336-.943.164-.464.164-.86.114-.943-.049-.084-.182-.133-.38-.232z"/></svg>
-                    </div>
                     <button class="btn btn-sm btn-outline-primary" title="Editar" onclick="editar(${m.id})"><i class="bi bi-pencil-square"></i></button>
                     <button class="btn btn-sm btn-outline-danger" title="Excluir" onclick="excluir(${m.id})"><i class="bi bi-trash"></i></button>
                 </div>
@@ -696,8 +641,6 @@ function renderizarLista(lista){
 
     atualizarCheckboxTodos(listaExibidaAtual);
     atualizarBarraCobranca();
-    atualizarCheckboxTodosWhats(listaExibidaAtual);
-    atualizarBarraWhats();
 
 }
 
