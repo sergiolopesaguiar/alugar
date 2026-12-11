@@ -141,6 +141,8 @@ function atualizarBarraCobranca(){
     if(btnGerar) btnGerar.disabled = qtd === 0;
     if(btnConfirmar) btnConfirmar.disabled = !ultimoRelatorioIds || ultimoRelatorioIds.length === 0;
     if(btnWhats) btnWhats.disabled = qtd === 0;
+    const btnEmail = document.getElementById('btnEnviarMultasEmail');
+    if(btnEmail) btnEmail.disabled = qtd === 0;
     if(btnLimpar) btnLimpar.classList.toggle('d-none', qtd === 0);
     if(contador) contador.textContent = qtd > 0
         ? `${qtd} multa${qtd > 1 ? 's' : ''} selecionada${qtd > 1 ? 's' : ''}`
@@ -514,6 +516,11 @@ async function carregar(){
 
     multasCache = data || [];
 
+    // Anexos, histórico de e-mails e vínculos veículo x empresa (multas-email.js).
+    if(typeof carregarDadosAnexosEmails === 'function'){
+        await carregarDadosAnexosEmails();
+    }
+
     // Tira da seleção da cobrança de terceiros qualquer id que não exista
     // mais na lista recarregada (ex: multa excluída por outro usuário).
     const idsValidos = new Set(multasCache.map(m => m.id));
@@ -629,6 +636,7 @@ function renderizarLista(lista){
             <td>
                 <div class="d-flex gap-1 align-items-center">
                     <button class="btn btn-sm btn-outline-primary" title="Editar" onclick="editar(${m.id})"><i class="bi bi-pencil-square"></i></button>
+                    ${typeof botoesAnexoEmail === 'function' ? botoesAnexoEmail(m) : ''}
                     <button class="btn btn-sm btn-outline-danger" title="Excluir" onclick="excluir(${m.id})"><i class="bi bi-trash"></i></button>
                 </div>
             </td>
