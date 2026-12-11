@@ -355,6 +355,55 @@ function carregarScriptGoogle(){
     });
 }
 
+// O navegador só deixa abrir o popup de login do Google como resposta direta
+// a um clique. Por isso o script do Google é carregado assim que a página
+// abre (e não na hora do clique), e o pedido de login é sempre o PRIMEIRO
+// passo das ações que precisam do Google (antes de qualquer outra espera).
+let googlePedidoPendente = null;   // {ok, falha} do pedido de token em andamento
+
+function prepararClienteGoogle(){
+    if(googleTokenClient || !googleConfigurado() || !window.google?.accounts?.oauth2) return;
+    googleTokenClient = google.accounts.oauth2.initTokenClient({
+        client_id: GOOGLE_CLIENT_ID,
+        scope: GOOGLE_ESCOPOS,
+        login_hint: EMAIL_REMETENTE,
+        callback: r => {
+            const p = googlePedidoPendente; googlePedidoPendente = null;
+            if(!p) return;
+            r.error ? p.falha(new Error('Login Google recusado: ' + (r.error_description || r.error))) : p.ok(r);
+        },
+        error_callback: e => {
+            const p = googlePedidoPendente; googlePedidoPendente = null;
+            if(!p) return;
+            p.falha(new Error(e?.type === 'popup_failed_to_open'
+                ? 'o Chrome bloqueou a janela de login do Google. Clique no botão "Conectar Google" (acima da tabela) e depois tente de novo. Se continuar, permita pop-ups para este site.'
+                : 'login Google cancelado (' + (e?.type || 'erro') + ').'));
+        }
+    });
+}
+
+if(googleConfigurado() && typeof document !== 'undefined'){
+    carregarScriptGoogle().then(prepararClienteGoogle).catch(() => {});
+}
+
+function atualizarBotaoGoogle(){
+    const b = document.getElementById('btnConectarGoogle');
+    if(!b) return;
+    const ok = googleToken && googleToken.expira_em > Date.now() + 60000;
+    b.className = 'btn btn-sm ' + (ok ? 'btn-outline-success' : 'btn-outline-secondary');
+    b.innerHTML = ok ? '<i class="bi bi-google"></i> Google conectado' : '<i class="bi bi-google"></i> Conectar Google';
+}
+
+// Botão "Conectar Google" (barra acima da tabela).
+async function conectarGoogle(){
+    try {
+        await obterTokenGoogle();
+    } catch(e){
+        alert('Não foi possível conectar ao Google: ' + e.message);
+    }
+    atualizarBotaoGoogle();
+}
+
 // Pede (ou reaproveita) o token de acesso. Abre o popup do Google quando
 // necessário. Recusa qualquer conta que não seja alugarveiculos@gmail.com.
 async function obterTokenGoogle(){
@@ -367,16 +416,14 @@ async function obterTokenGoogle(){
         return googleToken.access_token;
     }
 
-    await carregarScriptGoogle();
+    if(!googleTokenClient){
+        await carregarScriptGoogle();
+        prepararClienteGoogle();
+    }
 
     const resposta = await new Promise((ok, falha) => {
-        googleTokenClient = google.accounts.oauth2.initTokenClient({
-            client_id: GOOGLE_CLIENT_ID,
-            scope: GOOGLE_ESCOPOS,
-            login_hint: EMAIL_REMETENTE,
-            callback: r => r.error ? falha(new Error('Login Google recusado: ' + (r.error_description || r.error))) : ok(r),
-            error_callback: e => falha(new Error('Login Google cancelado ou bloqueado (' + (e?.type || 'erro') + '). Permita pop-ups para este site.'))
-        });
+        if(googlePedidoPendente) googlePedidoPendente.falha(new Error('substituído por um novo pedido de login'));
+        googlePedidoPendente = {ok, falha};
         googleTokenClient.requestAccessToken({prompt: googleToken ? '' : 'consent'});
     });
 
@@ -391,6 +438,7 @@ async function obterTokenGoogle(){
     }
 
     googleToken = {access_token: resposta.access_token, expira_em: Date.now() + (Number(resposta.expires_in) || 3600) * 1000};
+    atualizarBotaoGoogle();
     return googleToken.access_token;
 
 }
@@ -586,6 +634,12 @@ async function anexarPdfs(){
     const btn = document.getElementById('btnAnexarPdf');
     btn.disabled = true;
     btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Enviando...';
+    try {
+        await obterTokenGoogle();   // primeiro passo, ainda dentro do clique
+    } catch(e){
+        desenharModalAnexos('Nenhum arquivo foi anexado: ' + meEsc(e.message), 'danger');
+        return;
+    }
     let ok = 0;
     const erros = [];
     for(const arq of arquivos){
@@ -621,6 +675,7 @@ function anexoPorId(id){
 
 async function visualizarAnexo(id){
     const a = anexoPorId(id);
+    try { await obterTokenGoogle(); } catch(e){ alert('Não foi possível abrir o documento: ' + e.message); return; }
     const janela = window.open('', '_blank');   // abre já (antes do await) para não ser bloqueado como pop-up
     try {
         const blob = await driveBaixar(a.drive_file_id);
@@ -636,6 +691,7 @@ async function visualizarAnexo(id){
 async function baixarAnexo(id){
     const a = anexoPorId(id);
     try {
+        await obterTokenGoogle();
         const blob = await driveBaixar(a.drive_file_id);
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
@@ -659,6 +715,7 @@ function substituirAnexo(id){
         if(!arq) return;
         if(!confirm(`Substituir "${a.nome_arquivo}" por "${arq.name}"? O arquivo antigo vai para a lixeira do Google Drive.`)) return;
         try {
+            await obterTokenGoogle();
             await lerArquivoPdf(arq);
             const multa = multaPorId(a.multa_id);
             const up = await driveEnviarPdf(arq, nomeNoDrive(multa, a.tipo, arq.name));
@@ -902,6 +959,16 @@ function atualizarAvisosEmail(){
 }
 
 async function enviarEmailPreparado(){
+
+    // Login Google primeiro (o popup só abre se for logo após o clique).
+    if(!(googleToken && googleToken.expira_em > Date.now() + 60000)){
+        try {
+            await obterTokenGoogle();
+        } catch(e){
+            alert('O e-mail NÃO foi enviado: ' + e.message);
+            return;
+        }
+    }
 
     const para = separarEmails(document.getElementById('emailPara').value);
     const cc = separarEmails(document.getElementById('emailCc').value);
