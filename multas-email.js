@@ -28,7 +28,7 @@ const EMAIL_REMETENTE = 'alugarveiculos@gmail.com';
 const NOME_REMETENTE = 'Alugar Veículos';
 const DIAS_ANTECEDENCIA_INDICACAO = 10;
 const PASTA_DRIVE_MULTAS = 'Alugar Veículos - Multas (anexos do sistema)';
-const LIMITE_ANEXOS_BYTES = 24 * 1024 * 1024;   // Gmail aceita até 25 MB por mensagem
+const LIMITE_ANEXOS_BYTES = 18 * 1024 * 1024;   // Gmail aceita até 25 MB; o envio em base64 aumenta ~33%
 
 const GOOGLE_ESCOPOS = [
     'openid', 'email',
@@ -502,13 +502,19 @@ async function driveLixeira(fileId){
     });
 }
 
-// Envia a mensagem (MIME bruto) pela Gmail API. Só devolve se o Gmail
-// confirmou (status 2xx e id da mensagem); qualquer outra coisa é erro.
+// Envia a mensagem (MIME bruto, em base64url no campo "raw") pela Gmail API.
+// Obs.: os endpoints /upload/ do Gmail não aceitam chamadas de navegador
+// (CORS), por isso o envio usa o endpoint normal com JSON. Só devolve se o
+// Gmail confirmou (status 2xx e id da mensagem); qualquer outra coisa é erro.
+function base64Url(str){
+    return bytesParaBase64(utf8Bytes(str)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
 async function gmailEnviar(mime){
-    const r = await googleFetch('https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=media', {
+    const r = await googleFetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
         method: 'POST',
-        headers: {'Content-Type': 'message/rfc822'},
-        body: mime
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({raw: base64Url(mime)})
     });
     const j = await r.json();
     if(!j || !j.id) throw new Error('O Gmail não confirmou o envio (sem id da mensagem).');
@@ -942,7 +948,7 @@ function desenharAnexosEmail(){
         <div class="form-check">
             <input class="form-check-input" type="checkbox" id="emailAnx${idx}" ${a.incluir ? 'checked' : ''} onchange="envioAtual.anexos[${idx}].incluir = this.checked; desenharAnexosEmail(); atualizarAvisosEmail();">
             <label class="form-check-label" for="emailAnx${idx}"><i class="bi bi-file-earmark-pdf text-danger"></i> ${meEsc(a.nomeEmail)} <span class="text-muted">(${meEsc(a.nome_arquivo)}, ${fmtTamanho(a.tamanho)})</span></label>
-        </div>`).join('') + `<div class="text-muted mt-1">Total: ${fmtTamanho(total)}${total > LIMITE_ANEXOS_BYTES ? ' <span class="text-danger">- acima do limite do Gmail (25 MB)</span>' : ''}</div>`;
+        </div>`).join('') + `<div class="text-muted mt-1">Total: ${fmtTamanho(total)}${total > LIMITE_ANEXOS_BYTES ? ' <span class="text-danger">- acima do limite (18 MB de anexos)</span>' : ''}</div>`;
 }
 
 function atualizarAvisosEmail(){
@@ -986,7 +992,7 @@ async function enviarEmailPreparado(){
     if(envioAtual.itens.some(i => prazoJaPassou(i.prazo, hoje)) && !confirm('Há prazo que já passou. Enviar assim mesmo, sem ajustar?')) return;
     if(anexosSel.length === 0 && !confirm('Nenhum documento será anexado. Enviar assim mesmo?')) return;
     const total = anexosSel.reduce((s, a) => s + (Number(a.tamanho) || 0), 0);
-    if(total > LIMITE_ANEXOS_BYTES){ alert('Os anexos passam de 25 MB, o limite do Gmail. Desmarque algum ou envie em e-mails separados.'); return; }
+    if(total > LIMITE_ANEXOS_BYTES){ alert('Os anexos passam de 18 MB (com a codificação do e-mail, chegaria ao limite de 25 MB do Gmail). Desmarque algum ou envie em e-mails separados.'); return; }
 
     const btn = document.getElementById('btnEnviarEmail');
     const status = document.getElementById('emailStatus');
