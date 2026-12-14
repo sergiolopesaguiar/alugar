@@ -67,6 +67,10 @@ async function carregar(){
 
             <td>${c.email??''}</td>
 
+            <td>${c.email_infracoes??''}</td>
+
+            <td>${c.email_financeiro??''}</td>
+
             <td>${c.telefone??''}</td>
 
             <td>${c.cep??''}</td>
@@ -494,11 +498,24 @@ function emailValido(email){
     return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 
+// Aceita um ou mais e-mails separados por ; ou , (mesmo formato que a tela de
+// Multas usa para separar destinatários). Devolve a lista normalizada
+// ("a@x.com; b@y.com") ou null se algum endereço for inválido.
+function normalizarListaEmails(valor){
+    const lista = valor.split(/[;,]/).map(e => e.trim().toLowerCase()).filter(Boolean);
+    if(lista.some(e => !emailValido(e))){
+        return null;
+    }
+    return lista.join('; ');
+}
+
 function limparFormulario(){
     dadosReceita = null;
     document.getElementById("nome").value='';
     document.getElementById("cpfCnpj").value='';
     document.getElementById("email").value='';
+    document.getElementById("emailInfracoes").value='';
+    document.getElementById("emailFinanceiro").value='';
     document.getElementById("telefone").value='';
     document.getElementById("cep").value='';
     document.getElementById("logradouro").value='';
@@ -546,6 +563,8 @@ async function editar(id){
     document.getElementById("nome").value = data.nome ?? '';
     document.getElementById("cpfCnpj").value = data.cpf_cnpj ?? '';
     document.getElementById("email").value = data.email ?? '';
+    document.getElementById("emailInfracoes").value = data.email_infracoes ?? '';
+    document.getElementById("emailFinanceiro").value = data.email_financeiro ?? '';
     document.getElementById("telefone").value = data.telefone ?? '';
     document.getElementById("cep").value = data.cep ?? '';
     document.getElementById("logradouro").value = data.logradouro ?? '';
@@ -607,6 +626,10 @@ async function salvar(){
 
     const email=document.getElementById("email").value.trim();
 
+    const emailInfracoesDigitado=document.getElementById("emailInfracoes").value.trim();
+
+    const emailFinanceiroDigitado=document.getElementById("emailFinanceiro").value.trim();
+
     const telefone=document.getElementById("telefone").value.trim();
 
     const cep=document.getElementById("cep").value.trim();
@@ -631,6 +654,18 @@ async function salvar(){
         return;
     }
 
+    const emailInfracoes = normalizarListaEmails(emailInfracoesDigitado);
+    if(emailInfracoes === null){
+        alert('E-mail Infrações inválido. Confira o endereço digitado (vários e-mails: separe com ;).');
+        return;
+    }
+
+    const emailFinanceiro = normalizarListaEmails(emailFinanceiroDigitado);
+    if(emailFinanceiro === null){
+        alert('E-mail Financeiro inválido. Confira o endereço digitado (vários e-mails: separe com ;).');
+        return;
+    }
+
     if(!cpfCnpjValido(cpfCnpj)){
         alert('CPF/CNPJ incompleto. Digite os 11 dígitos do CPF ou os 14 do CNPJ.');
         return;
@@ -638,7 +673,7 @@ async function salvar(){
 
     const extrasReceita = dadosReceita ? mapearDadosReceita(dadosReceita) : {};
 
-    const dados = {nome, cpf_cnpj: cpfCnpj || null, email, telefone, cep: cep || null, logradouro, numero_endereco: numeroEndereco || null, bairro, uf: uf || null, cidade, ...extrasReceita};
+    const dados = {nome, cpf_cnpj: cpfCnpj || null, email, email_infracoes: emailInfracoes || null, email_financeiro: emailFinanceiro || null, telefone, cep: cep || null, logradouro, numero_endereco: numeroEndereco || null, bairro, uf: uf || null, cidade, ...extrasReceita};
 
     let error;
 

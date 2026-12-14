@@ -177,7 +177,7 @@
 
                 </div>
 
-                <div class="row g-2 mb-3">
+                <div class="row g-2 mb-2">
 
                     <div class="col-12 col-sm-6 col-md-4">
                         <label class="form-label mb-0 small text-muted">Logradouro</label>
@@ -215,6 +215,24 @@
 
                 </div>
 
+                <div class="row g-2 mb-3">
+
+                    <div class="col-12 col-sm-6 col-md-4">
+                        <label class="form-label mb-0 small text-muted">E-mail Infrações</label>
+                        <input id="emailInfracoes" class="form-control" placeholder="E-mail para envio de multas/infrações">
+                    </div>
+
+                    <div class="col-12 col-sm-6 col-md-4">
+                        <label class="form-label mb-0 small text-muted">E-mail Financeiro</label>
+                        <input id="emailFinanceiro" class="form-control" placeholder="E-mail do financeiro">
+                    </div>
+
+                    <div class="col-12 col-md-4 d-flex align-items-end">
+                        <span class="small text-muted">Mais de um e-mail: separe com ponto e vírgula (;)</span>
+                    </div>
+
+                </div>
+
                 <div class="d-flex gap-2 flex-wrap">
                     <button id="btnSalvar" class="btn btn-success botao-salvar" onclick="salvar()">
                         Salvar
@@ -239,6 +257,8 @@
                                 <th>Nome</th>
                                 <th>CPF/CNPJ</th>
                                 <th>Email</th>
+                                <th>E-mail Infrações</th>
+                                <th>E-mail Financeiro</th>
                                 <th>Telefone</th>
                                 <th>CEP</th>
                                 <th>Logradouro</th>
@@ -310,7 +330,7 @@
 
 <script src="auth.js?v=3"></script>
 
-<script src="app.js?v=2"></script>
+<script src="app.js?v=3"></script>
 
 </body>
 

@@ -123,7 +123,8 @@ function empresaResponsavelNaData(vinculos, veiculoId, dataIso){
     return {
         id: c.clientes.id ?? c.cliente_id,
         nome: c.clientes.nome || '(empresa sem nome)',
-        emails: separarEmails(c.clientes.email),
+        // E-mail Infrações do cadastro de Clientes; se vazio, usa o Email geral.
+        emails: separarEmails(c.clientes.email_infracoes || c.clientes.email),
         contratoId: c.id
     };
 }
@@ -285,7 +286,7 @@ async function carregarDadosAnexosEmails(){
     const [anx, ems, vin] = await Promise.all([
         supabaseClient.from('multas_anexos').select('id, multa_id, tipo, nome_arquivo, tamanho, drive_file_id, criado_em, atualizado_em').order('id'),
         supabaseClient.from('multas_emails').select('id, multa_ids, enviado_em, destinatarios, cc, assunto, mensagem, anexos, itens, empresa_id, empresa_nome, gmail_message_id, reenvio_de, usuario').order('enviado_em', {ascending: false}),
-        supabaseClient.from('contratos_veiculos').select('id, veiculo_id, data_inicio, data_fim, contratos(id, cliente_id, data_inicial, data_final, clientes(id, nome, email))')
+        supabaseClient.from('contratos_veiculos').select('id, veiculo_id, data_inicio, data_fim, contratos(id, cliente_id, data_inicial, data_final, clientes(id, nome, email, email_infracoes))')
     ]);
 
     recursosEmailDisponiveis = !anx.error && !ems.error;
