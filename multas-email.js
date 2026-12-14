@@ -39,7 +39,10 @@ const GOOGLE_ESCOPOS = [
 const TIPOS_ANEXO = {
     auto: 'Auto de infração',
     requerimento: 'Requerimento de indicação do condutor',
-    outro: 'Outro documento'
+    outro: 'Outro documento',
+    // Requerimentos por veículo (botões verdes ao lado do Renavam), anexados por multa.
+    requerimento_infracao: 'Requerimento Infração',
+    requerimento_dnit: 'Requerimento Infração DNIT'
 };
 
 // ====================================================================== funções puras
@@ -799,7 +802,94 @@ function agruparMultasPorEmpresa(multas){
     return [...grupos.values()];
 }
 
-function prepararEmail(multaIds, reenvio){
+// ---------------------------------------------------------------- escolha do requerimento
+// Antes de montar o e-mail, abre uma janela para escolher, por multa, qual
+// requerimento do veículo vai anexado (Requerimento Infração / DNIT / nenhum).
+// Os arquivos vêm dos botões verdes ao lado do Renavam (multas-requerimentos.js).
+
+const OPCOES_REQUERIMENTO = [
+    ['infracao', 'Requerimento Infração'],
+    ['dnit', 'Requerimento Infração DNIT'],
+    ['', 'Nenhum requerimento']
+];
+
+let escolhaRequerimentoPendente = null;   // {multaIds, reenvio}
+
+function requerimentoDoVeiculo(veiculoId, tipo){
+    return (tipo && typeof requerimentoDe === 'function') ? requerimentoDe(veiculoId, tipo) : null;
+}
+
+// Tipo escolhido num envio anterior desta multa (para o "Reenviar").
+function requerimentoUsadoAntes(reenvio, multaId){
+    const a = ((reenvio && reenvio.anexos) || []).find(x => Number(x.multa_id) === multaId && x.requerimento_tipo);
+    return a ? a.requerimento_tipo : null;
+}
+
+function abrirEscolhaRequerimentos(multaIds, reenvio){
+    const multas = multaIds.map(multaPorId).filter(Boolean);
+    escolhaRequerimentoPendente = {multaIds: multas.map(m => m.id), reenvio: reenvio || null};
+    const el = garantirModal('modalEscolhaRequerimento', 'modal-lg');
+    const linhas = multas.map(m => {
+        const qtdClipe = (anexosPorMulta.get(m.id) || []).length;
+        const padrao = requerimentoUsadoAntes(reenvio, m.id) ?? 'infracao';
+        const opcoes = OPCOES_REQUERIMENTO.map(([v, rotulo]) => {
+            const falta = v && !requerimentoDoVeiculo(m.veiculo_id, v);
+            return `<option value="${v}" ${v === padrao ? 'selected' : ''}>${rotulo}${falta ? ' (sem arquivo neste veículo)' : ''}</option>`;
+        }).join('');
+        return `
+        <tr>
+            <td>${meEsc(m.veiculos?.placa || '')}</td>
+            <td>${meEsc(m.numero_auto || '#' + m.id)}</td>
+            <td>${qtdClipe ? `<span class="text-success"><i class="bi bi-paperclip"></i> ${qtdClipe} PDF${qtdClipe > 1 ? 's' : ''}</span>` : '<span class="text-danger"><i class="bi bi-exclamation-triangle"></i> sem anexo</span>'}</td>
+            <td style="min-width:240px"><select class="form-select form-select-sm sel-req-multa" data-multa="${m.id}">${opcoes}</select></td>
+        </tr>`;
+    }).join('');
+    const semClipe = multas.filter(m => !(anexosPorMulta.get(m.id) || []).length);
+    el.querySelector('.modal-content').innerHTML = `
+        <div class="modal-header">
+            <h5 class="modal-title"><i class="bi bi-file-earmark-text"></i> Qual requerimento anexar?</h5>
+            <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+            ${semClipe.length ? `<div class="alert alert-warning py-2"><i class="bi bi-exclamation-triangle"></i> Sem PDF no ícone de clipe: ${semClipe.map(m => '<b>' + meEsc((m.veiculos?.placa || '') + ' / ' + (m.numero_auto || '#' + m.id)) + '</b>').join(', ')}. O e-mail vai sem o auto de infração dessa(s) multa(s), a menos que você anexe pelo clipe antes.</div>` : ''}
+            ${multas.length > 1 ? `
+            <div class="d-flex align-items-center gap-2 mb-2">
+                <span class="small">Aplicar a todas:</span>
+                <select class="form-select form-select-sm w-auto" onchange="document.querySelectorAll('.sel-req-multa').forEach(s => s.value = this.value)">
+                    <option value="" disabled selected>escolha...</option>
+                    ${OPCOES_REQUERIMENTO.map(([v, r]) => `<option value="${v}">${r}</option>`).join('')}
+                </select>
+            </div>` : ''}
+            <div class="table-responsive">
+                <table class="table table-sm align-middle mb-0">
+                    <thead><tr><th>Placa</th><th>Infração</th><th>PDF no clipe</th><th>Requerimento</th></tr></thead>
+                    <tbody>${linhas}</tbody>
+                </table>
+            </div>
+            <div class="small text-muted mt-2">Vão anexados automaticamente: os PDFs do clipe de cada multa e o requerimento escolhido (arquivo do botão verde do veículo).</div>
+        </div>
+        <div class="modal-footer">
+            <button class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>
+            <button class="btn btn-primary" onclick="confirmarEscolhaRequerimentos()">Continuar <i class="bi bi-arrow-right"></i></button>
+        </div>`;
+    mostrarModal(el);
+}
+
+function confirmarEscolhaRequerimentos(){
+    const escolhas = {};
+    document.querySelectorAll('.sel-req-multa').forEach(s => { escolhas[Number(s.dataset.multa)] = s.value || null; });
+    const pend = escolhaRequerimentoPendente;
+    const el = document.getElementById('modalEscolhaRequerimento');
+    const abrir = () => prepararEmail(pend.multaIds, pend.reenvio, escolhas);
+    if(el && el.classList.contains('show')){
+        el.addEventListener('hidden.bs.modal', abrir, {once: true});
+        esconderModal(el);
+    } else {
+        abrir();
+    }
+}
+
+function prepararEmail(multaIds, reenvio, escolhas){
 
     const multas = multaIds.map(multaPorId).filter(Boolean);
     if(multas.length === 0){ alert('Multa(s) não encontrada(s) - recarregue a página.'); return; }
@@ -808,6 +898,12 @@ function prepararEmail(multaIds, reenvio){
     if(grupos.length > 1){
         const desc = grupos.map(g => `• ${g.empresa ? g.empresa.nome : 'Sem empresa vinculada na data'}: ` + g.multas.map(m => `${m.veiculos?.placa || '?'} / ${m.numero_auto || '#' + m.id}`).join(', ')).join('\n');
         alert('As multas selecionadas são de empresas diferentes (considerando a empresa responsável pelo veículo na data de cada infração). Não é possível misturá-las no mesmo e-mail - selecione as de uma empresa por vez.\n\n' + desc);
+        return;
+    }
+
+    // Primeiro passo: escolher o requerimento de cada multa.
+    if(escolhas === undefined){
+        abrirEscolhaRequerimentos(multas.map(m => m.id), reenvio);
         return;
     }
 
@@ -835,7 +931,26 @@ function prepararEmail(multaIds, reenvio){
     };
 
     const anexos = [];
-    multas.forEach(m => (anexosPorMulta.get(m.id) || []).forEach(a => anexos.push(Object.assign({}, a, {infracao: m.numero_auto}))));
+    envioAtual.semClipe = [];
+    envioAtual.requerimentoFaltando = [];
+    multas.forEach(m => {
+        const doClipe = anexosPorMulta.get(m.id) || [];
+        if(doClipe.length === 0) envioAtual.semClipe.push(m);
+        doClipe.forEach(a => anexos.push(Object.assign({}, a, {infracao: m.numero_auto})));
+        const tipoReq = escolhas ? escolhas[m.id] : null;
+        if(tipoReq){
+            const reg = requerimentoDoVeiculo(m.veiculo_id, tipoReq);
+            if(reg){
+                anexos.push({
+                    id: null, requerimento_id: reg.id, requerimento_tipo: tipoReq, multa_id: m.id,
+                    tipo: 'requerimento_' + tipoReq, nome_arquivo: reg.nome_arquivo, tamanho: reg.tamanho,
+                    drive_file_id: reg.drive_file_id, infracao: m.numero_auto
+                });
+            } else {
+                envioAtual.requerimentoFaltando.push({m, tipo: tipoReq});
+            }
+        }
+    });
     const nomes = nomesAnexosEmail(anexos);
     envioAtual.anexos = anexos.map((a, i) => Object.assign(a, {nomeEmail: nomes[i], incluir: true}));
 
@@ -882,7 +997,7 @@ function prepararEmail(multaIds, reenvio){
                 <button class="btn btn-link btn-sm p-0 mb-1" onclick="regerarTextoEmail(true)">Refazer texto automático</button>
             </div>
             <textarea id="emailTexto" class="form-control form-control-sm mb-2" rows="14" style="font-family:inherit"></textarea>
-            <label class="form-label mb-0 small">Anexos (documentos cadastrados nas multas)</label>
+            <label class="form-label mb-0 small">Anexos (PDFs do clipe de cada multa + requerimento escolhido)</label>
             <div id="emailAnexos" class="border rounded p-2 small"></div>
         </div>
         <div class="modal-footer">
@@ -961,6 +1076,8 @@ function atualizarAvisosEmail(){
     else if(envioAtual.empresa.emails.length === 0) avisos.push(['warning', `A empresa ${meEsc(envioAtual.empresa.nome)} não tem e-mail no cadastro de Clientes. Informe o destinatário manualmente.`]);
     if(vencidos.length) avisos.push(['danger', `<i class="bi bi-exclamation-triangle"></i> O prazo calculado já passou para: ${vencidos.map(i => meEsc(i.infracao || i.placa) + ' (' + meFmtData(i.prazo) + ')').join(', ')}. Ajuste a data na tabela abaixo antes de enviar (ou envie assim mesmo, se for o caso).`]);
     if(semPrazo.length) avisos.push(['danger', `Sem data limite para indicação cadastrada: ${semPrazo.map(i => meEsc(i.infracao || i.placa)).join(', ')}. Informe o prazo manualmente.`]);
+    if((envioAtual.semClipe || []).length) avisos.push(['warning', `<i class="bi bi-paperclip"></i> Multa sem PDF no ícone de clipe: ${envioAtual.semClipe.map(m => '<b>' + meEsc((m.veiculos?.placa || '') + ' / ' + (m.numero_auto || '#' + m.id)) + '</b>').join(', ')}.`]);
+    if((envioAtual.requerimentoFaltando || []).length) avisos.push(['warning', `<i class="bi bi-file-earmark-text"></i> Requerimento escolhido sem arquivo no veículo (não será anexado): ${envioAtual.requerimentoFaltando.map(x => '<b>' + meEsc((x.m.veiculos?.placa || '') + ' / ' + (x.m.numero_auto || '#' + x.m.id)) + '</b> (' + meEsc(TIPOS_ANEXO['requerimento_' + x.tipo]) + ')').join(', ')}.`]);
     if(!googleConfigurado()) avisos.push(['secondary', 'Integração com o Gmail ainda não configurada (falta o ID do cliente OAuth do Google). O envio não vai funcionar até isso ser feito.']);
     document.getElementById('emailAvisos').innerHTML = avisos.map(([t, m]) => `<div class="alert alert-${t} py-2 mb-2">${m}</div>`).join('');
 }
@@ -994,6 +1111,7 @@ async function enviarEmailPreparado(){
     if(anexosSel.length === 0 && !confirm('Nenhum documento será anexado. Enviar assim mesmo?')) return;
     const total = anexosSel.reduce((s, a) => s + (Number(a.tamanho) || 0), 0);
     if(total > LIMITE_ANEXOS_BYTES){ alert('Os anexos passam de 18 MB (com a codificação do e-mail, chegaria ao limite de 25 MB do Gmail). Desmarque algum ou envie em e-mails separados.'); return; }
+    if(anexosSel.length && !confirm('Confirma o envio com estes anexos?\n\n' + anexosSel.map(a => '• ' + a.nomeEmail).join('\n'))) return;
 
     const btn = document.getElementById('btnEnviarEmail');
     const status = document.getElementById('emailStatus');
@@ -1030,7 +1148,7 @@ async function enviarEmailPreparado(){
         mensagem: texto,
         multa_ids: envioAtual.multaIds,
         itens: envioAtual.itens.map(i => ({multa_id: i.multa_id, placa: i.placa, infracao: i.infracao, valor: i.valor, data_limite: i.data_limite, prazo: i.prazo})),
-        anexos: anexosSel.map(a => ({anexo_id: a.id, nome: a.nomeEmail, nome_original: a.nome_arquivo, drive_file_id: a.drive_file_id, tamanho: a.tamanho})),
+        anexos: anexosSel.map(a => ({anexo_id: a.id, multa_id: a.multa_id, requerimento_id: a.requerimento_id || null, requerimento_tipo: a.requerimento_tipo || null, nome: a.nomeEmail, nome_original: a.nome_arquivo, drive_file_id: a.drive_file_id, tamanho: a.tamanho})),
         empresa_id: envioAtual.empresa ? envioAtual.empresa.id : null,
         empresa_nome: envioAtual.empresa ? envioAtual.empresa.nome : null,
         gmail_message_id: enviado.id,
