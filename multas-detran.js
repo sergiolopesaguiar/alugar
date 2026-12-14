@@ -1,6 +1,7 @@
 // Cadastros > Multas: botão "Consultar DETRAN" (pedido do Sérgio, 2026-12-14).
 //
-// Para o veículo filtrado, consulta o Dossiê do Veículo no portal do
+// Para o veículo filtrado (ou, sem placa filtrada, para toda a frota ativa,
+// uma placa depois da outra na mesma aba), consulta o Dossiê do Veículo no portal do
 // DETRAN/SC, compara com as multas do sistema (pelo número do auto) e:
 //  1. copia a linha digitável dos boletos em aberto para o ícone Código de
 //     Barras (fica vermelho) - só nas multas que NÃO estão PAGO/AGENDADO;
@@ -32,9 +33,9 @@ const DETRAN_FAVORITO = "javascript:(function(){var s=document.createElement('sc
 const DETRAN_ORGAO_DNIT = 300;
 const DETRAN_SUFIXO_ASSUNTO_DNIT = 'Preencher e assinar pelo GOV';
 
-// Fase de teste: só estas placas podem ser consultadas. Para liberar para
-// todos os veículos, troque por: const DETRAN_PLACAS_LIBERADAS = null;
-const DETRAN_PLACAS_LIBERADAS = ['BCB3J49'];
+// Placas liberadas. null = todos os veículos (liberado em 2026-12-14, depois
+// do teste com a BCB3J49). Para restringir de novo: ['PLACA1', 'PLACA2'].
+const DETRAN_PLACAS_LIBERADAS = null;
 
 // ====================================================================== funções puras
 // (sem DOM/rede - testadas isoladamente)
@@ -236,6 +237,19 @@ if(typeof montarAssuntoEmail === 'function' && !montarAssuntoEmail.__detran){
     montarAssuntoEmail = novo;   // eslint-disable-line no-global-assign
 }
 
+// Frota para a consulta "todos os veículos": só Ativos com Renavam.
+// (Vendidos ficam de fora: o dossiê mostraria infrações do novo dono.)
+function detranSepararFrota(veiculos){
+    const r = {consultar: [], semRenavam: [], vendidos: []};
+    (veiculos || []).forEach(v => {
+        if(String(v.status || 'Ativo').toLowerCase().startsWith('vend')) r.vendidos.push(v);
+        else if(!String(v.renavam || '').replace(/\D/g, '')) r.semRenavam.push(v);
+        else r.consultar.push(v);
+    });
+    r.consultar.sort((a, b) => String(a.placa).localeCompare(String(b.placa)));
+    return r;
+}
+
 // ====================================================================== estado
 let detranExec = null;   // execução em andamento
 
@@ -248,16 +262,21 @@ function detranUltimaConsulta(placa){
 }
 
 // ====================================================================== botão (ao lado dos requerimentos)
+// Com placa filtrada: consulta só ela. Sem placa: consulta toda a frota ativa.
 function detranAtualizarBotao(){
     const b = document.getElementById('btnConsultarDetran');
     if(!b) return;
     const placa = document.getElementById('filtroPlaca')?.value || '';
     const veic = (veiculosCache || []).find(v => v.placa === placa);
-    const ult = placa ? detranUltimaConsulta(placa) : null;
+    const ult = placa ? detranUltimaConsulta(placa) : detranUltimaConsulta('*');
     if(!placa){
-        b.disabled = true;
-        b.title = 'Consultar DETRAN: filtre uma placa primeiro';
-    } else if(!detranPlacaLiberada(placa)){
+        b.disabled = false;
+        b.innerHTML = '<i class="bi bi-search"></i> Consultar DETRAN (todos)';
+        b.title = 'Consultar no DETRAN/SC todos os veículos ativos com Renavam' + (ult ? ` (última consulta geral: ${detranHoraBr(new Date(ult.em))})` : '');
+        return;
+    }
+    b.innerHTML = '<i class="bi bi-search"></i> Consultar DETRAN';
+    if(!detranPlacaLiberada(placa)){
         b.disabled = true;
         b.title = `Consultar DETRAN em fase de teste: liberado só para ${DETRAN_PLACAS_LIBERADAS.join(', ')}`;
     } else if(!veic?.renavam){
@@ -310,35 +329,44 @@ function detranDesenhar(){
     if(!x) return;
     const el = detranModal();
     const r = x.resumo;
-    const linhasLog = x.log.map(l => `<div class="small ${l.cls || ''}">${meEsc(l.hora)} – ${l.html}</div>`).join('');
+    const lote = x.fila.length > 1;
+    const linhasLog = x.log.slice(-300).map(l => `<div class="small ${l.cls || ''}">${meEsc(l.hora)} – ${l.html}</div>`).join('');
     const pend = r.pendencias.map(p => `<li>${p}</li>`).join('');
     const novasHtml = x.novas.map(n => `
         <tr>
+            <td>${meEsc(n.placa)}</td>
             <td>${meEsc(n.registro.numero_auto)}${detranEhDnit(n.registro.orgao_autuador) ? ' <span class="badge bg-warning text-dark">DNIT</span>' : ''}</td>
             <td>${meEsc(n.registro.data_infracao ? meFmtData(n.registro.data_infracao) : '')}</td>
             <td class="text-end text-nowrap">R$ ${meFmtValor(n.registro.valor)}</td>
             <td>${n.registro.data_limite_defesa ? meFmtData(n.registro.data_limite_defesa) : '<span class="text-danger">sem data</span>'}</td>
             <td>${n.id ? '<i class="bi bi-check-circle text-success"></i> #' + n.id : (n.erro ? '<span class="text-danger">' + meEsc(n.erro) + '</span>' : '...')}</td>
             <td>${n.anexado ? '<i class="bi bi-paperclip text-success"></i> anexado' : (n.pdf ? 'PDF baixado' : (n.pdfErro ? '<span class="text-danger">' + meEsc(n.pdfErro) + '</span>' : '...'))}</td>
-            <td>${n.emailEnviado ? '<i class="bi bi-envelope-check text-success"></i> enviado' : (n.id ? `<button class="btn btn-sm btn-outline-primary py-0" onclick="detranAbrirEmail(${n.id})"><i class="bi bi-envelope"></i> preparar</button>` : '')}</td>
+            <td>${n.emailEnviado ? '<i class="bi bi-envelope-check text-success"></i> enviado' : (n.id && ['aguardando-email', 'fim'].includes(x.fase) ? `<button class="btn btn-sm btn-outline-primary py-0" onclick="detranAbrirEmail(${n.id})"><i class="bi bi-envelope"></i> preparar</button>` : '')}</td>
         </tr>`).join('');
+    const porVeiculoHtml = lote ? x.fila.map((v, i) => {
+        const p = x.porVeiculo[v.placa];
+        const st = !p ? (i === x.atual && !['fim', 'erro'].includes(x.fase) ? '<span class="text-primary">consultando...</span>' : '<span class="text-muted">aguardando</span>')
+            : (p.erro ? `<span class="text-danger">${meEsc(p.erro)}</span>` : `${p.encontradas} em aberto · ${p.boletos} boleto(s) · ${p.novas} nova(s) · ${p.codigos} código(s)`);
+        return `<tr><td>${meEsc(v.placa)}</td><td>${st}</td></tr>`;
+    }).join('') : '';
 
     const botoes = [];
     if(x.fase === 'aguardando-anexo') botoes.push('<button class="btn btn-primary" onclick="detranAnexarPdfs()"><i class="bi bi-google"></i> Conectar Google e anexar os PDFs</button>');
     if(x.fase === 'aguardando-email') botoes.push(`<button class="btn btn-primary" onclick="detranIniciarEmails()"><i class="bi bi-envelope"></i> Preparar e-mail${x.novas.filter(n => n.id && !n.emailEnviado).length > 1 ? 's' : ''} das infrações novas</button>`);
+    if(lote && !['fim', 'erro', 'aguardando-anexo', 'aguardando-email', 'anexando'].includes(x.fase)) botoes.push('<button class="btn btn-outline-danger" onclick="detranParar()">Parar a consulta</button>');
 
     el.querySelector('.modal-content').innerHTML = `
         <div class="modal-header">
-            <h5 class="modal-title"><i class="bi bi-search"></i> Consulta DETRAN/SC – ${meEsc(x.placa)}</h5>
+            <h5 class="modal-title"><i class="bi bi-search"></i> Consulta DETRAN/SC – ${lote ? `frota (${Math.min(x.atual + 1, x.fila.length)}/${x.fila.length})` : meEsc(x.fila[0].placa)}</h5>
             <button type="button" class="btn-close" onclick="detranFechar()"></button>
         </div>
         <div class="modal-body">
             ${x.aviso ? `<div class="alert alert-${x.aviso.tipo} py-2">${x.aviso.html}</div>` : ''}
             <div class="row g-2 mb-3">
                 ${[
-                    ['Placa consultada', meEsc(x.placa)],
-                    ['Multas em aberto no DETRAN', r.encontradas ?? '–'],
-                    ['Boletos no DETRAN', r.boletos ?? '–'],
+                    [lote ? 'Placas consultadas' : 'Placa consultada', lote ? `${Object.keys(x.porVeiculo).length} de ${x.fila.length}` : meEsc(x.fila[0].placa)],
+                    ['Multas em aberto no DETRAN', r.encontradas],
+                    ['Boletos no DETRAN', r.boletos],
                     ['Novas infrações cadastradas', r.novas],
                     ['Códigos de barras inseridos', r.codigos],
                     ['Documentos anexados', r.anexos],
@@ -349,15 +377,16 @@ function detranDesenhar(){
             ${x.novas.length ? `
             <h6>Infrações novas</h6>
             <div class="table-responsive mb-3"><table class="table table-sm align-middle mb-0">
-                <thead><tr><th>Auto</th><th>Data</th><th class="text-end">Valor</th><th>Limite defesa/indicação</th><th>Cadastro</th><th>PDF</th><th>E-mail</th></tr></thead>
+                <thead><tr><th>Placa</th><th>Auto</th><th>Data</th><th class="text-end">Valor</th><th>Limite defesa/indicação</th><th>Cadastro</th><th>PDF</th><th>E-mail</th></tr></thead>
                 <tbody>${novasHtml}</tbody>
             </table></div>` : ''}
             ${r.pendencias.length ? `<h6>Pendências / avisos</h6><ul class="small">${pend}</ul>` : ''}
+            ${lote ? `<details class="mb-2"><summary class="small">Por placa</summary><table class="table table-sm small mb-0"><tbody>${porVeiculoHtml}</tbody></table></details>` : ''}
             <details ${x.fase === 'fim' ? '' : 'open'}><summary class="small">Andamento</summary><div class="mt-1">${linhasLog}</div></details>
         </div>
         <div class="modal-footer">
             ${botoes.join('')}
-            <button class="btn btn-outline-secondary" onclick="detranFechar()">${x.fase === 'fim' ? 'Fechar' : 'Fechar janela'}</button>
+            <button class="btn btn-outline-secondary" onclick="detranFechar()">Fechar</button>
         </div>`;
 }
 
@@ -368,17 +397,27 @@ function detranLog(html, cls){
 }
 
 function detranPendencia(html){
-    detranExec.resumo.pendencias.push(html);
+    if(!detranExec.resumo.pendencias.includes(html)) detranExec.resumo.pendencias.push(html);
 }
 
 function detranFechar(){
     const x = detranExec;
-    if(x && x.fase !== 'fim' && x.fase !== 'erro' && !confirm('A consulta ainda não terminou. Fechar mesmo assim? (o que já foi gravado continua gravado)')) return;
-    if(x) detranEncerrarPonte();
+    if(x && !['fim', 'erro', 'aguardando-anexo', 'aguardando-email'].includes(x.fase) && !confirm('A consulta ainda não terminou. Fechar mesmo assim? (ela para aqui; o que já foi gravado continua gravado)')) return;
+    if(x && !['fim', 'erro', 'aguardando-anexo', 'aguardando-email'].includes(x.fase)){
+        x.parado = true;
+        detranFinalizar();
+    }
     esconderModal(document.getElementById('modalConsultaDetran'));
 }
 
-// ====================================================================== ponte com a janela do DETRAN
+function detranParar(){
+    const x = detranExec;
+    if(!x || !confirm('Parar a consulta da frota depois da placa atual?')) return;
+    x.parado = true;
+    detranLog('Parada pedida pelo usuário.', 'text-warning');
+}
+
+// ====================================================================== ponte com a aba do DETRAN
 function detranEnviar(msg){
     const x = detranExec;
     if(!x || !x.janela || x.janela.closed) return false;
@@ -388,12 +427,24 @@ function detranEnviar(msg){
     } catch(e){ return false; }
 }
 
-function detranEncerrarPonte(){
+function detranLimparTimers(){
     const x = detranExec;
     if(!x) return;
     clearInterval(x.timerPing);
     clearTimeout(x.timerAviso);
-    detranEnviar({tipo: 'encerrar'});
+    clearTimeout(x.timerVeiculo);
+    clearTimeout(x.timerPdfs);
+}
+
+// Manda o pedido do veículo atual até a ponte responder (ack). Também volta
+// a mandar depois de um login (a página recarrega e a ponte precisa do pedido).
+function detranPingar(){
+    const x = detranExec;
+    const v = x.fila[x.atual];
+    clearInterval(x.timerPing);
+    const pedido = {tipo: 'consultar', placa: v.placa, renavam: String(v.renavam).replace(/\D/g, '')};
+    detranEnviar(pedido);
+    x.timerPing = setInterval(() => detranEnviar(pedido), 1500);
 }
 
 if(typeof window !== 'undefined') window.addEventListener('message', e => {
@@ -401,34 +452,38 @@ if(typeof window !== 'undefined') window.addEventListener('message', e => {
     const d = e.data;
     const x = detranExec;
     if(!d || d.canal !== DETRAN_CANAL || !x || d.id !== x.id) return;
-    detranReceber(d).catch(err => detranLog('Erro: ' + meEsc(err.message), 'text-danger'));
+    detranReceber(d).catch(err => {
+        detranLog('Erro: ' + meEsc(err.message), 'text-danger');
+        detranVeiculoComErro('erro no sistema: ' + err.message);
+    });
 });
 
 async function detranReceber(d){
     const x = detranExec;
     switch(d.tipo){
         case 'ack':
+            clearInterval(x.timerPing);
+            clearTimeout(x.timerAviso);
+            if(x.aviso && x.aviso.ponte) x.aviso = null;
             if(!x.ack){
                 x.ack = true;
-                clearInterval(x.timerPing);
-                clearTimeout(x.timerAviso);
-                x.aviso = null;
-                detranLog('Janela do DETRAN conectada.');
+                detranLog('Aba do DETRAN conectada.');
             }
+            // Tempo máximo por placa (o DETRAN às vezes não devolve nada).
+            clearTimeout(x.timerVeiculo);
+            x.timerVeiculo = setTimeout(() => detranVeiculoComErro('o DETRAN não respondeu em 2 minutos'), 120000);
             break;
         case 'status':
-            detranLog(meEsc(d.texto));
+            detranLog(meEsc(`${x.fila[x.atual].placa}: ${d.texto}`));
             break;
         case 'login':
-            x.aviso = {tipo: 'warning', html: '<b>Faça o login no DETRAN (gov.br)</b> na janela que abriu. A consulta continua sozinha depois do login; se não continuar, volte aqui e clique em <b>Consultar DETRAN</b> de novo.'};
+            clearTimeout(x.timerVeiculo);
+            x.aviso = {tipo: 'warning', html: '<b>Faça o login no DETRAN (gov.br)</b> na aba do DETRAN. Depois do login, se a consulta não continuar sozinha, clique no favorito <b>Ponte DETRAN</b> nessa aba.'};
             detranLog('O DETRAN pediu login (gov.br) - aguardando o usuário.', 'text-warning');
+            detranPingar();
             break;
         case 'erro':
-            x.fase = 'erro';
-            x.aviso = {tipo: 'danger', html: meEsc(d.texto)};
-            detranPendencia(meEsc(d.texto));
-            detranLog('DETRAN: ' + meEsc(d.texto), 'text-danger');
-            detranFinalizar();
+            detranVeiculoComErro(d.texto);
             break;
         case 'dados':
             await detranProcessarDados(d);
@@ -437,7 +492,7 @@ async function detranReceber(d){
             detranReceberPdf(d);
             break;
         case 'pdfs-fim':
-            await detranDepoisDosPdfs();
+            if(x.fase === 'baixando'){ clearTimeout(x.timerPdfs); detranProximoVeiculo(); }
             break;
     }
 }
@@ -446,175 +501,218 @@ async function detranReceber(d){
 function consultarDetran(){
 
     const placa = document.getElementById('filtroPlaca')?.value || '';
-    const veic = (veiculosCache || []).find(v => v.placa === placa);
-    if(!veic){ alert('Filtre uma placa primeiro.'); return; }
-    if(!detranPlacaLiberada(placa)){ alert(`Consultar DETRAN está em fase de teste, liberado só para: ${DETRAN_PLACAS_LIBERADAS.join(', ')}.`); return; }
-    if(!veic.renavam){ alert('Este veículo não tem Renavam cadastrado - o DETRAN exige placa + Renavam.'); return; }
+    let fila, fora = null;
+    if(placa){
+        const veic = (veiculosCache || []).find(v => v.placa === placa);
+        if(!veic){ alert('Veículo não encontrado.'); return; }
+        if(!detranPlacaLiberada(placa)){ alert(`Consultar DETRAN está em fase de teste, liberado só para: ${DETRAN_PLACAS_LIBERADAS.join(', ')}.`); return; }
+        if(!veic.renavam){ alert('Este veículo não tem Renavam cadastrado - o DETRAN exige placa + Renavam.'); return; }
+        fila = [veic];
+    } else {
+        fora = detranSepararFrota((veiculosCache || []).filter(v => detranPlacaLiberada(v.placa)));
+        fila = fora.consultar;
+        if(fila.length === 0){ alert('Nenhum veículo ativo com Renavam para consultar.'); return; }
+        if(!confirm(`Consultar no DETRAN os ${fila.length} veículos ativos com Renavam?\n\nLeva cerca de 15 a 30 segundos por placa. Infrações novas são cadastradas e códigos de barras inseridos; e-mails só são enviados depois, quando você clicar em ENVIAR em cada um.${fora.semRenavam.length ? `\n\nSem Renavam (não serão consultados): ${fora.semRenavam.map(v => v.placa).join(', ')}` : ''}`)) return;
+    }
     if(detranExec && !['fim', 'erro'].includes(detranExec.fase) && !confirm('Já existe uma consulta em andamento. Começar de novo?')) return;
 
-    // Abre a janela já (precisa ser resposta direta ao clique, senão o Chrome bloqueia).
-    // Abre em aba (não em janela pop-up) para a barra de favoritos aparecer
-    // (favorito "Ponte DETRAN", alternativa ao Tampermonkey).
+    // Abre já (resposta direta ao clique, senão o Chrome bloqueia). Em aba, para
+    // a barra de favoritos aparecer (favorito "Ponte DETRAN").
     const janela = window.open(DETRAN_URL_CONSULTA, 'alugarDetran');
     if(!janela){
-        alert('O Chrome bloqueou a janela do DETRAN. Permita pop-ups para este site e tente de novo.');
+        alert('O Chrome bloqueou a aba do DETRAN. Permita pop-ups para este site e tente de novo.');
         return;
     }
 
-    if(detranExec) detranEncerrarPonte();
+    detranLimparTimers();
 
+    const base = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
     detranExec = {
-        id: 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
-        placa, veiculo: veic, janela, ack: false, fase: 'consultando',
-        log: [], novas: [], aviso: null, pdfsEsperados: 0,
-        resumo: {encontradas: null, boletos: null, novas: 0, codigos: 0, anexos: 0, emails: 0, pendencias: [], em: null}
+        base, id: base + '-0', fila, atual: 0, janela, ack: false, fase: 'consultando',
+        log: [], novas: [], aviso: null, porVeiculo: {}, parado: false, geral: !placa,
+        resumo: {encontradas: 0, boletos: 0, novas: 0, codigos: 0, anexos: 0, emails: 0, pendencias: [], em: null}
     };
+    if(fora){
+        fora.semRenavam.forEach(v => detranPendencia(`${meEsc(v.placa)}: sem Renavam no cadastro de Veículos - não consultado.`));
+        if(fora.vendidos.length) detranLog(`Vendidos não consultados: ${fora.vendidos.map(v => meEsc(v.placa)).join(', ')}.`, 'text-muted');
+    }
 
     mostrarModal(detranModal());
-    detranLog(`Abrindo o DETRAN para ${meEsc(placa)} (Renavam ${meEsc(veic.renavam)})...`);
-
-    const pedido = {tipo: 'consultar', placa, renavam: String(veic.renavam).replace(/\D/g, '')};
-    detranExec.timerPing = setInterval(() => detranEnviar(pedido), 1500);
+    detranIniciarVeiculo();
     detranExec.timerAviso = setTimeout(() => {
         if(detranExec.ack) return;
-        detranExec.aviso = {tipo: 'warning', html: `<b>A aba do DETRAN abriu, mas a "Ponte DETRAN" não respondeu</b> (por isso placa e Renavam não foram preenchidos). Use UMA das opções:<br>
+        detranExec.aviso = {tipo: 'warning', ponte: true, html: `<b>A aba do DETRAN abriu, mas a "Ponte DETRAN" não respondeu</b> (por isso placa e Renavam não foram preenchidos). Use UMA das opções:<br>
             <b>A) Favorito (sem instalar nada):</b> arraste este botão para a barra de favoritos do Chrome
             <a class="btn btn-sm btn-danger py-0 mx-1" href="${DETRAN_FAVORITO}" onclick="alert('Arraste este botão para a barra de favoritos (Ctrl+Shift+B mostra a barra). Depois, na aba do DETRAN, clique no favorito.'); return false;"><i class="bi bi-bookmark-star"></i> Ponte DETRAN</a>
             e depois clique nele <b>na aba do DETRAN</b> — a consulta começa na hora.<br>
-            <b>B) Tampermonkey:</b> com a extensão instalada, abra <a href="${DETRAN_URL_SCRIPT}" target="_blank" rel="noopener">o script</a> e clique em Instalar; em <i>chrome://extensions</i> &gt; Tampermonkey &gt; Detalhes, ligue <b>"Permitir scripts de usuário"</b> (Chrome novo exige). Depois feche a aba do DETRAN e clique em Consultar DETRAN de novo.<br>
+            <b>B) Tampermonkey:</b> com a extensão instalada, abra <a href="${DETRAN_URL_SCRIPT}" target="_blank" rel="noopener">o script</a> e clique em Instalar; em <i>chrome://extensions</i> &gt; Tampermonkey &gt; Detalhes, ligue <b>"Permitir scripts de usuário"</b>. Depois feche a aba do DETRAN e clique em Consultar DETRAN de novo.<br>
             Se o DETRAN pedir login (gov.br), entre primeiro. A consulta continua esperando.`};
         detranDesenhar();
     }, 12000);
 }
 
-// ====================================================================== processamento
+function detranIniciarVeiculo(){
+    const x = detranExec;
+    const v = x.fila[x.atual];
+    x.id = x.base + '-' + x.atual;
+    x.fase = 'consultando';
+    x.dadosRecebidos = false;
+    detranLog(`${meEsc(v.placa)}: consultando no DETRAN (Renavam ${meEsc(v.renavam)})...`);
+    detranPingar();
+}
+
+function detranVeiculoComErro(texto){
+    const x = detranExec;
+    if(!x || ['fim', 'erro'].includes(x.fase)) return;
+    const v = x.fila[x.atual];
+    if(x.porVeiculo[v.placa] && !x.porVeiculo[v.placa].erro && x.fase !== 'consultando') return;
+    x.porVeiculo[v.placa] = {erro: texto};
+    detranPendencia(`${meEsc(v.placa)}: ${meEsc(texto)}`);
+    detranLog(`${meEsc(v.placa)}: ${meEsc(texto)}`, 'text-danger');
+    detranProximoVeiculo();
+}
+
+function detranProximoVeiculo(){
+    const x = detranExec;
+    detranLimparTimers();
+    if(!x.parado && x.atual + 1 < x.fila.length){
+        x.atual++;
+        detranIniciarVeiculo();
+        return;
+    }
+    detranEnviar({tipo: 'encerrar'});
+    detranDepoisDaFrota();
+}
+
+// ====================================================================== processamento de cada placa
 async function detranProcessarDados(d){
 
     const x = detranExec;
     if(x.dadosRecebidos) return;   // não processa duas vezes
     x.dadosRecebidos = true;
-    x.aviso = null;
+    clearTimeout(x.timerVeiculo);
+    const veiculo = x.fila[x.atual];
+    const placa = veiculo.placa;
 
-    if(detranNormAuto(d.placa) !== detranNormAuto(x.placa)){
-        x.fase = 'erro';
-        x.aviso = {tipo: 'danger', html: `O DETRAN devolveu a placa ${meEsc(d.placa)}, diferente da consultada (${meEsc(x.placa)}). Nada foi gravado.`};
-        detranFinalizar();
+    if(detranNormAuto(d.placa) !== detranNormAuto(placa)){
+        detranVeiculoComErro(`o DETRAN devolveu a placa ${d.placa}, diferente da consultada - nada gravado`);
         return;
     }
 
     const infracoes = d.infracoes || [];
     const debitos = d.debitos || [];
-    x.resumo.encontradas = infracoes.length;
-    x.resumo.boletos = debitos.filter(b => detranDigitos(b.linhaDigitavel)).length;
-    detranLog(`Dossiê lido (gerado em ${meEsc(d.dataGeracao || '?')}): ${infracoes.length} infração(ões) em aberto, ${debitos.length} débito(s).`);
+    const pv = {encontradas: infracoes.length, boletos: debitos.filter(b => detranDigitos(b.linhaDigitavel)).length, novas: 0, codigos: 0};
+    x.porVeiculo[placa] = pv;
+    x.resumo.encontradas += pv.encontradas;
+    x.resumo.boletos += pv.boletos;
+    detranLog(`${meEsc(placa)}: dossiê lido (gerado em ${meEsc(d.dataGeracao || '?')}) - ${infracoes.length} infração(ões) em aberto, ${debitos.length} débito(s).`);
 
     // Base atual do sistema (todas as multas, para não duplicar pelo número do auto).
     const {data: multas, error} = await supabaseClient.from('multas').select('id, veiculo_id, numero_auto, registro_pg_detran, codigo_barras');
     if(error) throw new Error('não foi possível ler as multas do sistema: ' + error.message);
 
-    const plano = detranPlanejar(x.veiculo.id, multas, {infracoes, debitos});
-    x.plano = plano;
+    const plano = detranPlanejar(veiculo.id, multas, {infracoes, debitos});
 
-    plano.pagasOuAgendadas.forEach(p => detranLog(`${meEsc(p.multa.numero_auto)}: já está ${p.situacao === 'pago' ? 'PAGO' : 'AGENDADO'} no sistema - nada alterado.`, 'text-muted'));
-    plano.jaComCodigo.forEach(p => detranLog(`${meEsc(p.multa.numero_auto)}: código de barras já estava gravado.`, 'text-muted'));
-    plano.semBoleto.forEach(p => detranPendencia(`${meEsc(p.multa.numero_auto)}: débito sem linha digitável no DETRAN (boleto não disponível para emissão).`));
-    plano.outroVeiculo.forEach(p => detranPendencia(`Auto ${meEsc(p.inf.numeroAuto)} aparece no DETRAN desta placa, mas está cadastrado no sistema em outro veículo (multa #${p.multa.id}) - não foi duplicado. Confira.`));
-    plano.debitosSemMulta.forEach(db => detranPendencia(`Débito no DETRAN sem multa correspondente: ${meEsc(db.descricaoClasse || db.idDebito)} – R$ ${meFmtValor(db.valorAtualizado)}${db.vencido ? ' <b class="text-danger">(vencido)</b>' : ''}. Não foi gravado.`));
+    plano.pagasOuAgendadas.forEach(p => detranLog(`${meEsc(placa)} / ${meEsc(p.multa.numero_auto)}: já está ${p.situacao === 'pago' ? 'PAGO' : 'AGENDADO'} no sistema - nada alterado.`, 'text-muted'));
+    plano.jaComCodigo.forEach(p => detranLog(`${meEsc(placa)} / ${meEsc(p.multa.numero_auto)}: código de barras já estava gravado.`, 'text-muted'));
+    plano.semBoleto.forEach(p => detranPendencia(`${meEsc(placa)} / ${meEsc(p.multa.numero_auto)}: débito sem linha digitável no DETRAN (boleto não disponível para emissão).`));
+    plano.outroVeiculo.forEach(p => detranPendencia(`${meEsc(placa)}: o auto ${meEsc(p.inf.numeroAuto)} aparece no DETRAN desta placa, mas está cadastrado no sistema em outro veículo (multa #${p.multa.id}) - não foi duplicado. Confira.`));
+    plano.debitosSemMulta.forEach(db => detranPendencia(`${meEsc(placa)}: débito no DETRAN sem multa correspondente - ${meEsc(db.descricaoClasse || db.idDebito)} – R$ ${meFmtValor(db.valorAtualizado)}${db.vencido ? ' <b class="text-danger">(vencido)</b>' : ''}. Não foi gravado.`));
 
     // 1) códigos de barras
     for(const c of plano.codigos){
         const {error: e} = await supabaseClient.from('multas').update({codigo_barras: c.codigo}).eq('id', c.multa.id);
         if(e){
-            detranPendencia(`Não foi possível gravar o código de barras de ${meEsc(c.multa.numero_auto)}: ${meEsc(e.message)}`);
+            detranPendencia(`${meEsc(placa)} / ${meEsc(c.multa.numero_auto)}: não foi possível gravar o código de barras (${meEsc(e.message)}).`);
         } else {
-            x.resumo.codigos++;
-            detranLog(`${meEsc(c.multa.numero_auto)}: código de barras ${c.anterior ? 'atualizado (boleto novo)' : 'inserido'} - ícone vermelho.`, 'text-success');
+            x.resumo.codigos++; pv.codigos++;
+            detranLog(`${meEsc(placa)} / ${meEsc(c.multa.numero_auto)}: código de barras ${c.anterior ? 'atualizado (boleto novo)' : 'inserido'} - ícone vermelho.`, 'text-success');
         }
     }
 
     // 2) infrações novas
     const hoje = meDataLocalIso();
+    const novasDaPlaca = [];
     for(const n of plano.novas){
-        const registro = detranRegistroNovaMulta(x.veiculo.id, n, hoje);
-        const item = {registro, numeroAuto: n.inf.numeroAuto, id: null};
+        const registro = detranRegistroNovaMulta(veiculo.id, n, hoje);
+        const item = {registro, placa, numeroAuto: n.inf.numeroAuto, id: null};
         x.novas.push(item);
         // Confere de novo no banco logo antes de inserir (outra aba/usuário).
         const {data: ja} = await supabaseClient.from('multas').select('id, numero_auto');
         const existente = (ja || []).find(m => detranNormAuto(m.numero_auto) === detranNormAuto(registro.numero_auto));
         if(existente){
             item.erro = 'já cadastrada (#' + existente.id + ')';
-            detranPendencia(`Auto ${meEsc(registro.numero_auto)} já estava cadastrado (multa #${existente.id}) - não foi duplicado.`);
+            detranPendencia(`${meEsc(placa)}: auto ${meEsc(registro.numero_auto)} já estava cadastrado (multa #${existente.id}) - não foi duplicado.`);
             continue;
         }
         const {data: ins, error: e} = await supabaseClient.from('multas').insert(registro).select('id').single();
         if(e){
             item.erro = e.message;
-            detranPendencia(`Não foi possível cadastrar ${meEsc(registro.numero_auto)}: ${meEsc(e.message)}`);
+            detranPendencia(`${meEsc(placa)}: não foi possível cadastrar ${meEsc(registro.numero_auto)} (${meEsc(e.message)}).`);
             continue;
         }
         item.id = ins.id;
-        x.resumo.novas++;
-        if(registro.codigo_barras) x.resumo.codigos++;
-        detranLog(`Infração nova ${meEsc(registro.numero_auto)} cadastrada (multa #${ins.id})${registro.codigo_barras ? ' com código de barras' : ''}${detranEhDnit(registro.orgao_autuador) ? ' - órgão 300 (DNIT)' : ''}.`, 'text-success');
-        if(!registro.data_limite_defesa) detranPendencia(`${meEsc(registro.numero_auto)}: o DETRAN não informou a data limite de defesa/indicação.`);
+        novasDaPlaca.push(item);
+        x.resumo.novas++; pv.novas++;
+        if(registro.codigo_barras){ x.resumo.codigos++; pv.codigos++; }
+        detranLog(`${meEsc(placa)}: infração nova ${meEsc(registro.numero_auto)} cadastrada (multa #${ins.id})${registro.codigo_barras ? ' com código de barras' : ''}${detranEhDnit(registro.orgao_autuador) ? ' - órgão 300 (DNIT)' : ''}.`, 'text-success');
+        if(!registro.data_limite_defesa) detranPendencia(`${meEsc(placa)} / ${meEsc(registro.numero_auto)}: o DETRAN não informou a data limite de defesa/indicação.`);
     }
 
-    if(x.resumo.codigos || x.resumo.novas) await carregar();
+    if(pv.codigos || pv.novas) await carregar();
 
-    // 3) PDFs das novas
-    const paraBaixar = x.novas.filter(n => n.id);
-    if(paraBaixar.length === 0){
-        detranLog(plano.novas.length ? 'Nenhuma infração nova foi gravada.' : 'Nenhuma infração nova no DETRAN.');
-        detranFinalizar();
+    // 3) PDFs das novas desta placa (enquanto o dossiê dela está aberto)
+    if(novasDaPlaca.length === 0){
+        detranProximoVeiculo();
         return;
     }
     x.fase = 'baixando';
-    x.pdfsEsperados = paraBaixar.length;
-    detranLog(`Baixando ${paraBaixar.length} PDF(s) de infração no DETRAN...`);
-    detranEnviar({tipo: 'baixar', autos: paraBaixar.map(n => n.numeroAuto)});
+    detranLog(`${meEsc(placa)}: baixando ${novasDaPlaca.length} PDF(s) de infração...`);
+    detranEnviar({tipo: 'baixar', autos: novasDaPlaca.map(n => n.numeroAuto)});
     clearTimeout(x.timerPdfs);
     x.timerPdfs = setTimeout(() => {
         if(x !== detranExec || x.fase !== 'baixando') return;
-        x.novas.filter(n => n.id && !n.pdf && !n.pdfErro).forEach(n => {
+        novasDaPlaca.filter(n => !n.pdf && !n.pdfErro).forEach(n => {
             n.pdfErro = 'tempo esgotado';
-            detranPendencia(`${meEsc(n.registro.numero_auto)}: o PDF não chegou do DETRAN (tempo esgotado). Anexe manualmente pelo clipe.`);
+            detranPendencia(`${meEsc(placa)} / ${meEsc(n.registro.numero_auto)}: o PDF não chegou do DETRAN (tempo esgotado). Anexe manualmente pelo clipe.`);
         });
-        detranDepoisDosPdfs();
-    }, 30000 + 50000 * paraBaixar.length);
+        detranProximoVeiculo();
+    }, 30000 + 50000 * novasDaPlaca.length);
 }
 
 function detranReceberPdf(d){
     const x = detranExec;
-    const item = x.novas.find(n => detranNormAuto(n.numeroAuto) === detranNormAuto(d.numeroAuto));
+    const item = x.novas.find(n => n.id && detranNormAuto(n.numeroAuto) === detranNormAuto(d.numeroAuto));
     if(!item) return;
     if(!d.ok || !d.buffer){
         item.pdfErro = d.erro || 'PDF não encontrado';
-        detranPendencia(`${meEsc(item.registro.numero_auto)}: não foi possível baixar o PDF da infração no DETRAN (${meEsc(item.pdfErro)}). Anexe manualmente pelo clipe.`);
+        detranPendencia(`${meEsc(item.placa)} / ${meEsc(item.registro.numero_auto)}: não foi possível baixar o PDF da infração no DETRAN (${meEsc(item.pdfErro)}). Anexe manualmente pelo clipe.`);
         detranDesenhar();
         return;
     }
     const cab = new Uint8Array(d.buffer.slice(0, 5));
     if(!arquivoEhPdf(cab)){
         item.pdfErro = 'o arquivo recebido não é PDF';
-        detranPendencia(`${meEsc(item.registro.numero_auto)}: o DETRAN não devolveu um PDF válido.`);
+        detranPendencia(`${meEsc(item.placa)} / ${meEsc(item.registro.numero_auto)}: o DETRAN não devolveu um PDF válido.`);
         detranDesenhar();
         return;
     }
-    const nome = d.nome || `ait_${x.placa}_${detranNormAuto(d.numeroAuto)}.pdf`;
+    const nome = d.nome || `ait_${item.placa}_${detranNormAuto(d.numeroAuto)}.pdf`;
     item.pdf = new File([d.buffer], nome, {type: 'application/pdf'});
-    detranLog(`PDF de ${meEsc(item.registro.numero_auto)} recebido (${fmtTamanho(item.pdf.size)}).`);
+    detranLog(`${meEsc(item.placa)} / ${meEsc(item.registro.numero_auto)}: PDF recebido (${fmtTamanho(item.pdf.size)}).`);
 }
 
-async function detranDepoisDosPdfs(){
+// ====================================================================== depois de todas as placas
+async function detranDepoisDaFrota(){
     const x = detranExec;
-    if(x.fase !== 'baixando') return;
-    detranEnviar({tipo: 'encerrar'});
+    x.aviso = null;
+    detranRegistrarResumo();
     const comPdf = x.novas.filter(n => n.id && n.pdf && !n.anexado);
     if(comPdf.length && googleToken && googleToken.expira_em > Date.now() + 60000){
         await detranAnexarPdfs();
     } else if(comPdf.length){
         x.fase = 'aguardando-anexo';
-        x.aviso = {tipo: 'info', html: 'Para anexar os PDFs no clipe é preciso entrar na conta Google da Alugar (alugarveiculos@gmail.com). Clique no botão azul abaixo.'};
+        x.aviso = {tipo: 'info', html: `Consulta no DETRAN terminada. Para anexar ${comPdf.length} PDF(s) no clipe é preciso entrar na conta Google da Alugar (alugarveiculos@gmail.com). Clique no botão azul abaixo.`};
         detranDesenhar();
     } else {
         detranPassarParaEmails();
@@ -638,7 +736,7 @@ async function detranAnexarPdfs(){
         try {
             const {data: ja} = await supabaseClient.from('multas_anexos').select('id').eq('multa_id', n.id).eq('tipo', 'auto');
             if((ja || []).length){ n.anexado = true; continue; }
-            const multa = multaPorId(n.id) || {id: n.id, numero_auto: n.registro.numero_auto, veiculos: {placa: x.placa}};
+            const multa = multaPorId(n.id) || {id: n.id, numero_auto: n.registro.numero_auto, veiculos: {placa: n.placa}};
             const up = await driveEnviarPdf(n.pdf, nomeNoDrive(multa, 'auto', n.pdf.name));
             const {error} = await supabaseClient.from('multas_anexos').insert({
                 multa_id: n.id, tipo: 'auto', nome_arquivo: n.pdf.name, tamanho: n.pdf.size,
@@ -650,9 +748,9 @@ async function detranAnexarPdfs(){
             }
             n.anexado = true;
             x.resumo.anexos++;
-            detranLog(`PDF anexado no clipe da multa #${n.id} (${meEsc(n.registro.numero_auto)}).`, 'text-success');
+            detranLog(`${meEsc(n.placa)} / ${meEsc(n.registro.numero_auto)}: PDF anexado no clipe da multa #${n.id}.`, 'text-success');
         } catch(e){
-            detranPendencia(`${meEsc(n.registro.numero_auto)}: PDF não anexado (${meEsc(e.message)}). Anexe manualmente pelo clipe.`);
+            detranPendencia(`${meEsc(n.placa)} / ${meEsc(n.registro.numero_auto)}: PDF não anexado (${meEsc(e.message)}). Anexe manualmente pelo clipe.`);
         }
     }
     await recarregarAnexosEmails();
@@ -667,7 +765,7 @@ function detranPassarParaEmails(){
         return;
     }
     x.fase = 'aguardando-email';
-    x.aviso = {tipo: 'info', html: `Infrações novas cadastradas. Clique em <b>Preparar e-mail</b>: abre a janela de e-mail já existente (destinatário = empresa responsável na data da infração, PDF + requerimento ${'anexados'}). Confira e clique em <b>ENVIAR E-MAIL</b> em cada uma.`};
+    x.aviso = {tipo: 'info', html: `${pendentes.length} infração(ões) nova(s) cadastrada(s). Clique em <b>Preparar e-mail</b>: abre, uma de cada vez, a janela de e-mail já existente (destinatário = empresa responsável na data da infração, PDF + requerimento anexados). Confira e clique em <b>ENVIAR E-MAIL</b> em cada uma.`};
     detranRegistrarResumo();
     detranDesenhar();
 }
@@ -723,7 +821,7 @@ function detranProximoEmail(){
 }
 
 // Conta os e-mails enviados (registrados pela função já existente, só depois
-// da confirmação do Gmail) e grava data/hora no resumo.
+// da confirmação do Gmail).
 function detranVerificarEmails(redesenhar){
     const x = detranExec;
     x.novas.forEach(n => {
@@ -732,7 +830,7 @@ function detranVerificarEmails(redesenhar){
         if(envios.length){
             n.emailEnviado = envios[0].enviado_em;
             x.resumo.emails++;
-            detranLog(`E-mail da multa #${n.id} enviado em ${meEsc(detranHoraBr(new Date(envios[0].enviado_em)))} (Data Email gravada).`, 'text-success');
+            detranLog(`${meEsc(n.placa)} / ${meEsc(n.registro.numero_auto)}: e-mail enviado em ${meEsc(detranHoraBr(new Date(envios[0].enviado_em)))} (Data Email gravada).`, 'text-success');
         }
     });
     const faltam = x.novas.filter(n => n.id && !n.emailEnviado);
@@ -748,26 +846,26 @@ function detranVerificarEmails(redesenhar){
 function detranRegistrarResumo(){
     const x = detranExec;
     x.resumo.em = x.resumo.em || new Date().toISOString();
-    try {
-        localStorage.setItem('alugarDetranUltima:' + x.placa, JSON.stringify({em: x.resumo.em, resumo: Object.assign({}, x.resumo, {pendencias: x.resumo.pendencias.length})}));
-    } catch(e){}
+    const salvar = chave => {
+        try { localStorage.setItem('alugarDetranUltima:' + chave, JSON.stringify({em: x.resumo.em, resumo: Object.assign({}, x.resumo, {pendencias: x.resumo.pendencias.length})})); } catch(e){}
+    };
+    Object.keys(x.porVeiculo).forEach(salvar);
+    if(x.geral) salvar('*');
     detranAtualizarBotao();
 }
 
 function detranFinalizar(){
     const x = detranExec;
-    clearInterval(x.timerPing);
-    clearTimeout(x.timerAviso);
-    if(x.fase !== 'erro') x.fase = 'fim';
-    const semEmail = x.novas.filter(n => n.id && !n.emailEnviado);
-    semEmail.forEach(n => {
-        const txt = `${meEsc(n.registro.numero_auto)}: e-mail ainda não enviado (use o envelope na linha da multa #${n.id}).`;
-        if(!x.resumo.pendencias.includes(txt)) x.resumo.pendencias.push(txt);
+    detranLimparTimers();
+    x.fase = 'fim';
+    x.novas.filter(n => n.id && !n.emailEnviado).forEach(n => {
+        detranPendencia(`${meEsc(n.placa)} / ${meEsc(n.registro.numero_auto)}: e-mail ainda não enviado (use o envelope na linha da multa #${n.id}).`);
     });
-    detranRegistrarResumo();
-    if(x.fase === 'fim'){
-        x.aviso = x.aviso && x.aviso.tipo === 'danger' ? x.aviso : {tipo: 'success', html: 'Consulta concluída. Nenhum pagamento foi feito; multas PAGO/AGENDADO não foram alteradas.'};
+    if(x.parado && Object.keys(x.porVeiculo).length < x.fila.length){
+        detranPendencia(`Consulta parada: ${x.fila.length - Object.keys(x.porVeiculo).length} placa(s) não consultada(s).`);
     }
+    detranRegistrarResumo();
+    x.aviso = {tipo: 'success', html: 'Consulta concluída. Nenhum pagamento foi feito; multas PAGO/AGENDADO não foram alteradas.'};
     detranLog('Consulta finalizada.');
     detranEnviar({tipo: 'encerrar'});
 }
@@ -775,5 +873,5 @@ function detranFinalizar(){
 // Exporta as funções puras para os testes em Node (no navegador não faz nada).
 if(typeof module !== 'undefined' && module.exports){
     module.exports = {detranNormAuto, detranDigitos, detranOrgaoDaInfracao, detranCodigoInfracao, detranEhDnit, detranDebitoDoAuto,
-        detranSituacaoPg, detranPlanejar, detranRegistroNovaMulta, detranAssuntoComDnit, detranPlacaLiberada};
+        detranSituacaoPg, detranPlanejar, detranRegistroNovaMulta, detranAssuntoComDnit, detranPlacaLiberada, detranSepararFrota};
 }

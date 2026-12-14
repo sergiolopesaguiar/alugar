@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Alugar - Ponte DETRAN
 // @namespace    https://sergiolopesaguiar.github.io/alugar/
-// @version      1.1.0
+// @version      1.2.0
 // @description  Liga o botão "Consultar DETRAN" da tela Multas do Sistema Alugar ao Dossiê do Veículo do DETRAN/SC. Só age quando a janela foi aberta pelo sistema.
 // @match        https://servicos.detran.sc.gov.br/*
 // @grant        none
@@ -103,6 +103,24 @@
         el.dispatchEvent(new Event('change', {bubbles: true}));
     }
 
+    // Campos visíveis da consulta (a página tem um input escondido de token).
+    function camposConsulta(){
+        return [...document.querySelectorAll('input')].filter(i => i.type !== 'hidden' && i.offsetParent !== null);
+    }
+
+    // Volta para a tela de consulta SEM recarregar a página (assim o script
+    // carregado pelo favorito continua ativo entre uma placa e outra).
+    async function irParaConsulta(){
+        let router = null;
+        for(const el of document.querySelectorAll('*')){ if(el.__vue__ && el.__vue__.$router){ router = el.__vue__.$router; break; } }
+        if(!router){ location.href = '/consulta-dossie-veiculo'; return false; }
+        for(let i = 0; i < 4 && location.pathname !== '/consulta-dossie-veiculo'; i++){
+            try { await router.push('/consulta-dossie-veiculo'); } catch(e){}
+            await sleep(2000);
+        }
+        return location.pathname === '/consulta-dossie-veiculo';
+    }
+
     function textoProtegido(){
         return /est[aá] protegido/i.test((document.body && document.body.innerText) || '');
     }
@@ -117,10 +135,15 @@
     async function consultar(){
         if(rodando || !pedido) return;
         rodando = true;
+        // Se o sistema mandar outra placa no meio desta consulta, esta para e a
+        // nova começa (nada desta execução é enviado com o pedido novo).
+        const meu = pedido;
+        const vivo = () => pedido === meu;
+        const enviarMeu = (msg, tr) => vivo() && enviar(msg, tr);
         try {
             if(telaDeLogin()){
                 faixa('faça o login no DETRAN (gov.br). A consulta da placa ' + pedido.placa + ' continua depois do login.', '#fd7e14');
-                enviar({tipo: 'login'});
+                enviarMeu({tipo: 'login'});
                 return;
             }
 
@@ -129,22 +152,22 @@
             if(!rd || String(rd.placa || '').toUpperCase() !== pedido.placa){
                 if(location.pathname !== '/consulta-dossie-veiculo'){
                     status('abrindo a consulta do dossiê...');
-                    location.href = '/consulta-dossie-veiculo';
-                    return;
+                    if(!(await irParaConsulta())) return;
                 }
                 status('consultando a placa ' + pedido.placa + '...');
                 let ok = false;
                 for(let tentativa = 0; tentativa < 2 && !ok; tentativa++){
                     for(let i = 0; i < 10; i++){
+                        if(!vivo()) return;
                         if(location.pathname === '/dossie-completo'){ ok = true; break; }
-                        if(telaDeLogin()){ enviar({tipo: 'login'}); faixa('faça o login no DETRAN (gov.br).', '#fd7e14'); return; }
+                        if(telaDeLogin()){ enviarMeu({tipo: 'login'}); faixa('faça o login no DETRAN (gov.br).', '#fd7e14'); return; }
                         if(textoProtegido()){
-                            enviar({tipo: 'erro', texto: 'O DETRAN informou que o veículo ' + pedido.placa + ' está protegido (consulta bloqueada pelo proprietário). É preciso o proprietário liberar junto ao DETRAN.'});
+                            enviarMeu({tipo: 'erro', texto: 'O DETRAN informou que o veículo ' + pedido.placa + ' está protegido (consulta bloqueada pelo proprietário). É preciso o proprietário liberar junto ao DETRAN.'});
                             faixa('veículo protegido - consulta bloqueada.', '#dc3545');
                             pedido = null; salvarPedido();
                             return;
                         }
-                        const inputs = document.querySelectorAll('input');
+                        const inputs = camposConsulta();
                         if(inputs.length >= 2){
                             setVal(inputs[0], pedido.placa);
                             setVal(inputs[1], pedido.renavam);
@@ -156,17 +179,22 @@
                 }
                 if(!ok){
                     faixa('o DETRAN não devolveu o dossiê. Se apareceu CAPTCHA/confirmação, resolva e clique em Consultar DETRAN de novo no sistema.', '#dc3545');
-                    enviar({tipo: 'erro', texto: 'O DETRAN não devolveu o dossiê da placa ' + pedido.placa + ' (instabilidade, CAPTCHA ou confirmação de segurança). Resolva na janela do DETRAN, se houver algo pedindo ação, e clique em Consultar DETRAN de novo.'});
+                    enviarMeu({tipo: 'erro', texto: 'O DETRAN não devolveu o dossiê da placa ' + pedido.placa + ' (instabilidade, CAPTCHA ou confirmação de segurança). Resolva na janela do DETRAN, se houver algo pedindo ação, e clique em Consultar DETRAN de novo.'});
                     return;
                 }
-                for(let i = 0; i < 15 && !(rd = resultadoVue()); i++) await sleep(1000);
+                for(let i = 0; i < 15; i++){
+                    if(!vivo()) return;
+                    rd = resultadoVue();
+                    if(rd && String(rd.placa || '').toUpperCase() === pedido.placa) break;
+                    await sleep(1000);
+                }
             }
             if(!rd){
-                enviar({tipo: 'erro', texto: 'O dossiê abriu, mas não foi possível ler os dados da página (o portal do DETRAN pode ter mudado).'});
+                enviarMeu({tipo: 'erro', texto: 'O dossiê abriu, mas não foi possível ler os dados da página (o portal do DETRAN pode ter mudado).'});
                 return;
             }
             if(String(rd.placa || '').toUpperCase() !== pedido.placa){
-                enviar({tipo: 'erro', texto: 'O dossiê aberto é de outra placa (' + rd.placa + ').'});
+                enviarMeu({tipo: 'erro', texto: 'O dossiê aberto é de outra placa (' + rd.placa + ').'});
                 return;
             }
 
@@ -180,14 +208,16 @@
                 infracoes.push(limpar(h, camposInf));
             });
             const gerado = ((document.body.innerText || '').match(/Dossi[eê] gerado em:\s*([0-9/ :]+)/) || [])[1] || '';
+            if(!vivo()) return;
             pedido.fase = 'dados';
             salvarPedido();
             status('dossiê lido - enviando para o sistema.');
-            enviar({tipo: 'dados', placa: rd.placa, dataGeracao: gerado.trim(), infracoes, debitos: (rd.debitos || []).map(d => limpar(d, camposDeb))});
+            enviarMeu({tipo: 'dados', placa: rd.placa, dataGeracao: gerado.trim(), infracoes, debitos: (rd.debitos || []).map(d => limpar(d, camposDeb))});
         } catch(e){
-            enviar({tipo: 'erro', texto: 'Erro na janela do DETRAN: ' + e.message});
+            enviarMeu({tipo: 'erro', texto: 'Erro na janela do DETRAN: ' + e.message});
         } finally {
             rodando = false;
+            if(pedido && !vivo() && pedido.fase === 'consultando') consultar();
         }
     }
 
