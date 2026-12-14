@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Alugar - Ponte DETRAN
 // @namespace    https://sergiolopesaguiar.github.io/alugar/
-// @version      1.2.0
+// @version      1.3.0
 // @description  Liga o botão "Consultar DETRAN" da tela Multas do Sistema Alugar ao Dossiê do Veículo do DETRAN/SC. Só age quando a janela foi aberta pelo sistema.
 // @match        https://servicos.detran.sc.gov.br/*
 // @grant        none
@@ -201,9 +201,10 @@
             const camposInf = ['idAutoInfracao', 'numeroAuto', 'descricao', 'dataHoraAutuacao', 'localInfracao', 'valor', 'situacao', 'status', 'protocolo', 'dataLimiteDefesa', 'prazoDefesaExpirado'];
             const camposDeb = ['idDebito', 'descricaoClasse', 'dataVencimentoOriginal', 'valorAtualizado', 'linhaDigitavel', 'emiteGuia', 'exercicio', 'vencido'];
             const infracoes = (rd.infracoes || []).map(i => limpar(i, camposInf));
-            // Histórico: só o que ainda não está pago (as pagas não geram cadastro novo).
+            // Histórico: só o que está "Em aberto" (pagas, canceladas, advertidas,
+            // justificadas e de outra jurisdição não geram cadastro novo).
             (rd.historicoInfracoes || []).forEach(h => {
-                if(/pag/i.test(String(h.status || ''))) return;
+                if(!/aberto/i.test(String(h.status || ''))) return;
                 if(infracoes.some(i => String(i.numeroAuto).trim() === String(h.numeroAuto).trim())) return;
                 infracoes.push(limpar(h, camposInf));
             });

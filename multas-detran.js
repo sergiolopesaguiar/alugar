@@ -105,6 +105,7 @@ function detranPlanejar(veiculoId, multas, dados){
     const plano = {
         infracoes: [],          // todas as infrações em aberto no DETRAN (sem repetir)
         novas: [],              // {inf, debito, orgao}
+        ignoradas: [],          // infrações fora do sistema que não estão "Em aberto" (canceladas, advertidas...)
         codigos: [],            // {multa, codigo, anterior, debito}
         jaComCodigo: [],        // {multa, debito}
         pagasOuAgendadas: [],   // {multa, debito, situacao}
@@ -130,6 +131,12 @@ function detranPlanejar(veiculoId, multas, dados){
         const multa = porAuto.get(k);
 
         if(!multa){
+            // Só cadastra infração "Em aberto". As do histórico canceladas,
+            // advertidas, justificadas, de outra jurisdição ou pagas ficam de fora.
+            if(inf.status && !/aberto/i.test(String(inf.status))){
+                plano.ignoradas.push(inf);
+                return;
+            }
             plano.novas.push({inf, debito, orgao: detranOrgaoDaInfracao(inf, debito)});
             return;
         }
@@ -185,6 +192,8 @@ function detranRegistroNovaMulta(veiculoId, nova, hojeIso){
     const codigo = detranDigitos(nova.debito?.linhaDigitavel);
     const obs = [
         inf.descricao ? String(inf.descricao).trim() : '',
+        inf.situacao ? String(inf.situacao).trim() : '',
+        local ? 'Local: ' + local : '',
         limite ? `Limite defesa/indicação (DETRAN): ${limite.split('-').reverse().join('/')}` : '',
         `Cadastrada pela consulta DETRAN em ${String(hojeIso).split('-').reverse().join('/')}`
     ].filter(Boolean).join(' | ');
@@ -201,13 +210,26 @@ function detranRegistroNovaMulta(veiculoId, nova, hojeIso){
         uf: mun ? mun[2] : null,
         valor: inf.valor != null ? Number(inf.valor) : null,
         vencimento: nova.debito?.dataVencimentoOriginal ? String(nova.debito.dataVencimentoOriginal).slice(0, 10) : null,
-        status: [inf.situacao, inf.status].filter(Boolean).join(' - ') || null,
+        status: inf.status ? String(inf.status).trim().slice(0, 30) : null,
         data_consulta: hojeIso,
         data_limite_defesa: limite,
         registro_pg_detran: 'AGUARDANDO',
         codigo_barras: codigo || null,
         observacao: obs
     };
+}
+
+// Algumas colunas antigas da tabela multas são varchar curtas. Se o banco
+// recusar por tamanho ("value too long for type character varying(N)"),
+// corta os campos de texto secundários em N e tenta de novo (o texto
+// completo já está na observação). numero_auto, codigo_barras e observacao não são cortados.
+function detranCortarRegistro(registro, n){
+    const r = Object.assign({}, registro);
+    Object.keys(r).forEach(k => {
+        if(['numero_auto', 'observacao', 'codigo_barras'].includes(k)) return;
+        if(typeof r[k] === 'string' && r[k].length > n) r[k] = r[k].slice(0, n);
+    });
+    return r;
 }
 
 // Assunto do e-mail: acrescenta "Preencher e assinar pelo GOV" quando houver multa DNIT.
@@ -301,6 +323,17 @@ function detranInstalarBotao(){
     ref.insertAdjacentElement('afterend', b);
     detranAtualizarBotao();
 }
+
+// Status dos veículos (Ativo/Vendido): a lista da tela (veiculosCache) não
+// traz essa coluna, então é lida à parte para a consulta da frota.
+let detranStatusVeiculos = null;   // placa -> status
+async function detranCarregarStatus(){
+    try {
+        const {data, error} = await supabaseClient.from('veiculos').select('placa, status');
+        if(!error) detranStatusVeiculos = new Map((data || []).map(v => [v.placa, v.status || '']));
+    } catch(e){}
+}
+if(typeof window !== 'undefined' && typeof supabaseClient !== 'undefined') detranCarregarStatus();
 
 if(typeof filtrarPorPlaca === 'function' && !filtrarPorPlaca.__detran){
     const orig = filtrarPorPlaca;
@@ -509,7 +542,9 @@ function consultarDetran(){
         if(!veic.renavam){ alert('Este veículo não tem Renavam cadastrado - o DETRAN exige placa + Renavam.'); return; }
         fila = [veic];
     } else {
-        fora = detranSepararFrota((veiculosCache || []).filter(v => detranPlacaLiberada(v.placa)));
+        if(!detranStatusVeiculos){ detranCarregarStatus(); alert('Carregando a situação dos veículos (Ativo/Vendido)... clique de novo em alguns segundos.'); return; }
+        fora = detranSepararFrota((veiculosCache || []).filter(v => detranPlacaLiberada(v.placa))
+            .map(v => Object.assign({}, v, {status: v.status || detranStatusVeiculos.get(v.placa) || ''})));
         fila = fora.consultar;
         if(fila.length === 0){ alert('Nenhum veículo ativo com Renavam para consultar.'); return; }
         if(!confirm(`Consultar no DETRAN os ${fila.length} veículos ativos com Renavam?\n\nLeva cerca de 15 a 30 segundos por placa. Infrações novas são cadastradas e códigos de barras inseridos; e-mails só são enviados depois, quando você clicar em ENVIAR em cada um.${fora.semRenavam.length ? `\n\nSem Renavam (não serão consultados): ${fora.semRenavam.map(v => v.placa).join(', ')}` : ''}`)) return;
@@ -613,6 +648,7 @@ async function detranProcessarDados(d){
 
     const plano = detranPlanejar(veiculo.id, multas, {infracoes, debitos});
 
+    if(plano.ignoradas.length) detranLog(`${meEsc(placa)}: ${plano.ignoradas.length} infração(ões) do histórico fora do sistema não cadastrada(s) por não estarem em aberto (${[...new Set(plano.ignoradas.map(i => String(i.status || '').trim()))].map(meEsc).join(', ')}).`, 'text-muted');
     plano.pagasOuAgendadas.forEach(p => detranLog(`${meEsc(placa)} / ${meEsc(p.multa.numero_auto)}: já está ${p.situacao === 'pago' ? 'PAGO' : 'AGENDADO'} no sistema - nada alterado.`, 'text-muted'));
     plano.jaComCodigo.forEach(p => detranLog(`${meEsc(placa)} / ${meEsc(p.multa.numero_auto)}: código de barras já estava gravado.`, 'text-muted'));
     plano.semBoleto.forEach(p => detranPendencia(`${meEsc(placa)} / ${meEsc(p.multa.numero_auto)}: débito sem linha digitável no DETRAN (boleto não disponível para emissão).`));
@@ -645,7 +681,7 @@ async function detranProcessarDados(d){
             detranPendencia(`${meEsc(placa)}: auto ${meEsc(registro.numero_auto)} já estava cadastrado (multa #${existente.id}) - não foi duplicado.`);
             continue;
         }
-        const {data: ins, error: e} = await supabaseClient.from('multas').insert(registro).select('id').single();
+        const {data: ins, error: e} = await detranInserirMulta(registro);
         if(e){
             item.erro = e.message;
             detranPendencia(`${meEsc(placa)}: não foi possível cadastrar ${meEsc(registro.numero_auto)} (${meEsc(e.message)}).`);
@@ -678,6 +714,17 @@ async function detranProcessarDados(d){
         });
         detranProximoVeiculo();
     }, 30000 + 50000 * novasDaPlaca.length);
+}
+
+async function detranInserirMulta(registro){
+    let reg = registro;
+    for(let i = 0; i < 4; i++){
+        const r = await supabaseClient.from('multas').insert(reg).select('id').single();
+        const m = r.error && String(r.error.message).match(/character varying\((\d+)\)/);
+        if(!m) return r;
+        reg = detranCortarRegistro(reg, Number(m[1]));
+    }
+    return supabaseClient.from('multas').insert(reg).select('id').single();
 }
 
 function detranReceberPdf(d){
@@ -873,5 +920,5 @@ function detranFinalizar(){
 // Exporta as funções puras para os testes em Node (no navegador não faz nada).
 if(typeof module !== 'undefined' && module.exports){
     module.exports = {detranNormAuto, detranDigitos, detranOrgaoDaInfracao, detranCodigoInfracao, detranEhDnit, detranDebitoDoAuto,
-        detranSituacaoPg, detranPlanejar, detranRegistroNovaMulta, detranAssuntoComDnit, detranPlacaLiberada, detranSepararFrota};
+        detranSituacaoPg, detranPlanejar, detranRegistroNovaMulta, detranAssuntoComDnit, detranPlacaLiberada, detranSepararFrota, detranCortarRegistro};
 }
