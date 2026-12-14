@@ -235,6 +235,15 @@
                         <input id="renavamFiltro" class="form-control" placeholder="Renavam" title="Renavam do veículo filtrado" readonly>
                     </div>
 
+                    <div class="col-12 col-md-6 d-flex flex-wrap gap-2">
+                        <button id="btnReq_infracao" class="btn btn-outline-secondary" onclick="abrirRequerimento('infracao')" disabled title="Requerimento Infração: filtre uma placa primeiro">
+                            <i class="bi bi-file-earmark-text"></i> Requerimento Infração
+                        </button>
+                        <button id="btnReq_dnit" class="btn btn-outline-secondary" onclick="abrirRequerimento('dnit')" disabled title="Requerimento Infração DNIT: filtre uma placa primeiro">
+                            <i class="bi bi-file-earmark-text"></i> Requerimento Infração DNIT
+                        </button>
+                    </div>
+
                 </div>
 
                 <!-- Seleção única por linha (checkbox no início de cada linha /
@@ -353,6 +362,8 @@
 <script src="multas.js?v=12"></script>
 
 <script src="multas-email.js?v=4"></script>
+
+<script src="multas-requerimentos.js?v=1"></script>
 
 </body>
 
