@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Alugar - Ponte DETRAN
 // @namespace    https://sergiolopesaguiar.github.io/alugar/
-// @version      1.0.0
+// @version      1.1.0
 // @description  Liga o botão "Consultar DETRAN" da tela Multas do Sistema Alugar ao Dossiê do Veículo do DETRAN/SC. Só age quando a janela foi aberta pelo sistema.
 // @match        https://servicos.detran.sc.gov.br/*
 // @grant        none
@@ -22,6 +22,11 @@
 
 (function(){
     'use strict';
+
+    // Pode ser carregado pelo Tampermonkey OU pelo favorito "Ponte DETRAN"
+    // (mesmo arquivo): roda uma vez só por página.
+    if(window.__alugarPonteDetran) return;
+    window.__alugarPonteDetran = true;
 
     const SISTEMA = 'https://sergiolopesaguiar.github.io';
     const CANAL = 'alugar-detran';

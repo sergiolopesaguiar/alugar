@@ -27,6 +27,8 @@ const DETRAN_ORIGEM = 'https://servicos.detran.sc.gov.br';
 const DETRAN_URL_CONSULTA = DETRAN_ORIGEM + '/consulta-dossie-veiculo';
 const DETRAN_CANAL = 'alugar-detran';
 const DETRAN_URL_SCRIPT = 'https://sergiolopesaguiar.github.io/alugar/detran-ponte.user.js';
+// Favorito alternativo (sem extensão): carrega o mesmo script na aba do DETRAN.
+const DETRAN_FAVORITO = "javascript:(function(){var s=document.createElement('script');s.src='" + DETRAN_URL_SCRIPT + "?t='+Date.now();document.body.appendChild(s);})();";
 const DETRAN_ORGAO_DNIT = 300;
 const DETRAN_SUFIXO_ASSUNTO_DNIT = 'Preencher e assinar pelo GOV';
 
@@ -451,7 +453,9 @@ function consultarDetran(){
     if(detranExec && !['fim', 'erro'].includes(detranExec.fase) && !confirm('Já existe uma consulta em andamento. Começar de novo?')) return;
 
     // Abre a janela já (precisa ser resposta direta ao clique, senão o Chrome bloqueia).
-    const janela = window.open(DETRAN_URL_CONSULTA, 'alugarDetran', 'width=1150,height=850');
+    // Abre em aba (não em janela pop-up) para a barra de favoritos aparecer
+    // (favorito "Ponte DETRAN", alternativa ao Tampermonkey).
+    const janela = window.open(DETRAN_URL_CONSULTA, 'alugarDetran');
     if(!janela){
         alert('O Chrome bloqueou a janela do DETRAN. Permita pop-ups para este site e tente de novo.');
         return;
@@ -473,13 +477,14 @@ function consultarDetran(){
     detranExec.timerPing = setInterval(() => detranEnviar(pedido), 1500);
     detranExec.timerAviso = setTimeout(() => {
         if(detranExec.ack) return;
-        detranExec.aviso = {tipo: 'warning', html: `A janela do DETRAN ainda não respondeu. Confira:<br>
-            1) se o <b>login no DETRAN</b> (gov.br) foi feito na janela aberta;<br>
-            2) se a extensão <b>Tampermonkey</b> está no Chrome com o script <b>Alugar - Ponte DETRAN</b> instalado e ativo
-            (<a href="${DETRAN_URL_SCRIPT}" target="_blank" rel="noopener">instalar o script</a>; depois de instalar, feche a janela do DETRAN e clique em Consultar DETRAN de novo).<br>
-            A consulta continua esperando.`};
+        detranExec.aviso = {tipo: 'warning', html: `<b>A aba do DETRAN abriu, mas a "Ponte DETRAN" não respondeu</b> (por isso placa e Renavam não foram preenchidos). Use UMA das opções:<br>
+            <b>A) Favorito (sem instalar nada):</b> arraste este botão para a barra de favoritos do Chrome
+            <a class="btn btn-sm btn-danger py-0 mx-1" href="${DETRAN_FAVORITO}" onclick="alert('Arraste este botão para a barra de favoritos (Ctrl+Shift+B mostra a barra). Depois, na aba do DETRAN, clique no favorito.'); return false;"><i class="bi bi-bookmark-star"></i> Ponte DETRAN</a>
+            e depois clique nele <b>na aba do DETRAN</b> — a consulta começa na hora.<br>
+            <b>B) Tampermonkey:</b> com a extensão instalada, abra <a href="${DETRAN_URL_SCRIPT}" target="_blank" rel="noopener">o script</a> e clique em Instalar; em <i>chrome://extensions</i> &gt; Tampermonkey &gt; Detalhes, ligue <b>"Permitir scripts de usuário"</b> (Chrome novo exige). Depois feche a aba do DETRAN e clique em Consultar DETRAN de novo.<br>
+            Se o DETRAN pedir login (gov.br), entre primeiro. A consulta continua esperando.`};
         detranDesenhar();
-    }, 25000);
+    }, 12000);
 }
 
 // ====================================================================== processamento
