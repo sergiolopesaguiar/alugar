@@ -1,0 +1,265 @@
+// ==UserScript==
+// @name         Alugar - Ponte DETRAN
+// @namespace    https://sergiolopesaguiar.github.io/alugar/
+// @version      1.0.0
+// @description  Liga o botão "Consultar DETRAN" da tela Multas do Sistema Alugar ao Dossiê do Veículo do DETRAN/SC. Só age quando a janela foi aberta pelo sistema.
+// @match        https://servicos.detran.sc.gov.br/*
+// @grant        none
+// @run-at       document-idle
+// @updateURL    https://sergiolopesaguiar.github.io/alugar/detran-ponte.user.js
+// @downloadURL  https://sergiolopesaguiar.github.io/alugar/detran-ponte.user.js
+// ==/UserScript==
+
+// Como funciona:
+// - A tela Multas abre esta janela e manda {tipo:'consultar', placa, renavam}.
+// - Este script preenche a consulta do Dossiê, espera o resultado, lê os
+//   dados (infrações em aberto e débitos com a linha digitável) direto do
+//   componente da página e devolve para a tela Multas.
+// - Se a tela pedir os PDFs, clica em "Baixar" de cada infração, captura o
+//   arquivo (sem salvar na pasta Downloads) e devolve.
+// - Só conversa com https://sergiolopesaguiar.github.io (origem conferida nos
+//   dois sentidos). Não faz login, não resolve CAPTCHA, não paga nada.
+
+(function(){
+    'use strict';
+
+    const SISTEMA = 'https://sergiolopesaguiar.github.io';
+    const CANAL = 'alugar-detran';
+    const CHAVE = 'alugarDetranPedido';
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+    let pedido = null;
+    try { pedido = JSON.parse(sessionStorage.getItem(CHAVE) || 'null'); } catch(e){}
+    let rodando = false;
+
+    function salvarPedido(){
+        if(pedido) sessionStorage.setItem(CHAVE, JSON.stringify(pedido));
+        else sessionStorage.removeItem(CHAVE);
+    }
+
+    function enviar(msg, transferir){
+        if(!window.opener || !pedido) return false;
+        try {
+            window.opener.postMessage(Object.assign({canal: CANAL, id: pedido.id}, msg), SISTEMA, transferir || []);
+            return true;
+        } catch(e){ return false; }
+    }
+
+    // --------------------------------------------------------------- faixa de aviso
+    function faixa(texto, cor){
+        let el = document.getElementById('alugarDetranFaixa');
+        if(!el){
+            el = document.createElement('div');
+            el.id = 'alugarDetranFaixa';
+            el.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:2147483647;padding:8px 14px;font:14px Arial,sans-serif;color:#fff;box-shadow:0 -2px 6px rgba(0,0,0,.3)';
+            document.body.appendChild(el);
+        }
+        el.style.background = cor || '#0d6efd';
+        el.textContent = 'Sistema Alugar: ' + texto;
+    }
+
+    function status(texto){
+        faixa(texto);
+        enviar({tipo: 'status', texto});
+    }
+
+    // --------------------------------------------------------------- captura de download
+    // O portal baixa os PDFs criando um link blob: e chamando .click(). Durante
+    // a captura, o link é lido aqui e o download para a pasta é suprimido.
+    let capturar = null;
+    const clickOriginal = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function(){
+        if(capturar && /^(blob:|data:)/.test(String(this.href))){
+            const fn = capturar; capturar = null;
+            fn({href: this.href, nome: this.download || ''});
+            return;
+        }
+        return clickOriginal.apply(this, arguments);
+    };
+
+    // --------------------------------------------------------------- leitura da página
+    function telaDeLogin(){
+        const t = (document.body && document.body.innerText) || '';
+        return /\/login/.test(location.pathname) || /ACESSAR VIA GOV\.?BR/i.test(t);
+    }
+
+    function resultadoVue(){
+        for(const el of document.querySelectorAll('section, div')){
+            const vm = el.__vue__;
+            if(vm && vm.$data && vm.$data.resultData) return vm.$data.resultData;
+        }
+        return null;
+    }
+
+    function setVal(el, val){
+        const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set;
+        setter.call(el, val);
+        el.dispatchEvent(new Event('input', {bubbles: true}));
+        el.dispatchEvent(new Event('change', {bubbles: true}));
+    }
+
+    function textoProtegido(){
+        return /est[aá] protegido/i.test((document.body && document.body.innerText) || '');
+    }
+
+    function limpar(o, campos){
+        const r = {};
+        campos.forEach(c => { if(o[c] !== undefined) r[c] = o[c]; });
+        return r;
+    }
+
+    // --------------------------------------------------------------- consulta
+    async function consultar(){
+        if(rodando || !pedido) return;
+        rodando = true;
+        try {
+            if(telaDeLogin()){
+                faixa('faça o login no DETRAN (gov.br). A consulta da placa ' + pedido.placa + ' continua depois do login.', '#fd7e14');
+                enviar({tipo: 'login'});
+                return;
+            }
+
+            // Já está no dossiê desta placa?
+            let rd = location.pathname === '/dossie-completo' ? resultadoVue() : null;
+            if(!rd || String(rd.placa || '').toUpperCase() !== pedido.placa){
+                if(location.pathname !== '/consulta-dossie-veiculo'){
+                    status('abrindo a consulta do dossiê...');
+                    location.href = '/consulta-dossie-veiculo';
+                    return;
+                }
+                status('consultando a placa ' + pedido.placa + '...');
+                let ok = false;
+                for(let tentativa = 0; tentativa < 2 && !ok; tentativa++){
+                    for(let i = 0; i < 10; i++){
+                        if(location.pathname === '/dossie-completo'){ ok = true; break; }
+                        if(telaDeLogin()){ enviar({tipo: 'login'}); faixa('faça o login no DETRAN (gov.br).', '#fd7e14'); return; }
+                        if(textoProtegido()){
+                            enviar({tipo: 'erro', texto: 'O DETRAN informou que o veículo ' + pedido.placa + ' está protegido (consulta bloqueada pelo proprietário). É preciso o proprietário liberar junto ao DETRAN.'});
+                            faixa('veículo protegido - consulta bloqueada.', '#dc3545');
+                            pedido = null; salvarPedido();
+                            return;
+                        }
+                        const inputs = document.querySelectorAll('input');
+                        if(inputs.length >= 2){
+                            setVal(inputs[0], pedido.placa);
+                            setVal(inputs[1], pedido.renavam);
+                            const btn = [...document.querySelectorAll('button')].find(b => /Consultar Dossi/i.test(b.textContent));
+                            if(btn && i % 3 === 0) btn.click();
+                        }
+                        await sleep(3000);
+                    }
+                }
+                if(!ok){
+                    faixa('o DETRAN não devolveu o dossiê. Se apareceu CAPTCHA/confirmação, resolva e clique em Consultar DETRAN de novo no sistema.', '#dc3545');
+                    enviar({tipo: 'erro', texto: 'O DETRAN não devolveu o dossiê da placa ' + pedido.placa + ' (instabilidade, CAPTCHA ou confirmação de segurança). Resolva na janela do DETRAN, se houver algo pedindo ação, e clique em Consultar DETRAN de novo.'});
+                    return;
+                }
+                for(let i = 0; i < 15 && !(rd = resultadoVue()); i++) await sleep(1000);
+            }
+            if(!rd){
+                enviar({tipo: 'erro', texto: 'O dossiê abriu, mas não foi possível ler os dados da página (o portal do DETRAN pode ter mudado).'});
+                return;
+            }
+            if(String(rd.placa || '').toUpperCase() !== pedido.placa){
+                enviar({tipo: 'erro', texto: 'O dossiê aberto é de outra placa (' + rd.placa + ').'});
+                return;
+            }
+
+            const camposInf = ['idAutoInfracao', 'numeroAuto', 'descricao', 'dataHoraAutuacao', 'localInfracao', 'valor', 'situacao', 'status', 'protocolo', 'dataLimiteDefesa', 'prazoDefesaExpirado'];
+            const camposDeb = ['idDebito', 'descricaoClasse', 'dataVencimentoOriginal', 'valorAtualizado', 'linhaDigitavel', 'emiteGuia', 'exercicio', 'vencido'];
+            const infracoes = (rd.infracoes || []).map(i => limpar(i, camposInf));
+            // Histórico: só o que ainda não está pago (as pagas não geram cadastro novo).
+            (rd.historicoInfracoes || []).forEach(h => {
+                if(/pag/i.test(String(h.status || ''))) return;
+                if(infracoes.some(i => String(i.numeroAuto).trim() === String(h.numeroAuto).trim())) return;
+                infracoes.push(limpar(h, camposInf));
+            });
+            const gerado = ((document.body.innerText || '').match(/Dossi[eê] gerado em:\s*([0-9/ :]+)/) || [])[1] || '';
+            pedido.fase = 'dados';
+            salvarPedido();
+            status('dossiê lido - enviando para o sistema.');
+            enviar({tipo: 'dados', placa: rd.placa, dataGeracao: gerado.trim(), infracoes, debitos: (rd.debitos || []).map(d => limpar(d, camposDeb))});
+        } catch(e){
+            enviar({tipo: 'erro', texto: 'Erro na janela do DETRAN: ' + e.message});
+        } finally {
+            rodando = false;
+        }
+    }
+
+    // --------------------------------------------------------------- PDFs
+    function acharBotaoBaixar(numeroAuto){
+        const alvo = String(numeroAuto).trim();
+        const folhas = [...document.querySelectorAll('body *')].filter(e => e.children.length === 0 && e.textContent.trim() === alvo);
+        for(const folha of folhas){
+            let no = folha;
+            for(let i = 0; i < 8 && no; i++){
+                no = no.parentElement;
+                if(!no) break;
+                const b = [...no.querySelectorAll('button')].find(x => x.textContent.trim().toUpperCase() === 'BAIXAR');
+                if(b) return b;
+            }
+        }
+        return null;
+    }
+
+    async function baixarPdfs(autos){
+        for(const auto of autos){
+            try {
+                const btn = acharBotaoBaixar(auto);
+                if(!btn) throw new Error('botão Baixar não encontrado no dossiê');
+                status('baixando o PDF da infração ' + String(auto).trim() + '...');
+                // O portal às vezes ignora o 1º clique em "Baixar" logo depois
+                // que o dossiê abre: tenta até 3 vezes.
+                let capt = null;
+                for(let tentativa = 1; tentativa <= 3 && !capt; tentativa++){
+                    capt = await new Promise(ok => {
+                        const t = setTimeout(() => { capturar = null; ok(null); }, 15000);
+                        capturar = r => { clearTimeout(t); ok(r); };
+                        (acharBotaoBaixar(auto) || btn).click();
+                    });
+                    if(!capt && tentativa < 3) status('o DETRAN não respondeu - tentando de novo (' + (tentativa + 1) + '/3)...');
+                }
+                if(!capt) throw new Error('o DETRAN não gerou o PDF (3 tentativas)');
+                const blob = await fetch(capt.href).then(r => r.blob());
+                const buffer = await blob.arrayBuffer();
+                enviar({tipo: 'pdf', ok: true, numeroAuto: auto, nome: capt.nome, buffer}, [buffer]);
+            } catch(e){
+                enviar({tipo: 'pdf', ok: false, numeroAuto: auto, erro: e.message});
+            }
+            await sleep(1500);
+        }
+        enviar({tipo: 'pdfs-fim'});
+        faixa('consulta concluída - pode fechar esta janela ou voltar ao sistema.', '#198754');
+    }
+
+    // --------------------------------------------------------------- mensagens do sistema
+    window.addEventListener('message', e => {
+        if(e.origin !== SISTEMA) return;
+        const d = e.data;
+        if(!d || d.canal !== CANAL || !d.id) return;
+        if(d.tipo === 'consultar'){
+            const novo = !pedido || pedido.id !== d.id;
+            if(novo){
+                pedido = {id: d.id, placa: String(d.placa || '').toUpperCase().replace(/[^A-Z0-9]/g, ''), renavam: String(d.renavam || '').replace(/\D/g, ''), fase: 'consultando'};
+                salvarPedido();
+            }
+            enviar({tipo: 'ack'});
+            if(novo || pedido.fase === 'consultando') consultar();
+        } else if(pedido && d.id === pedido.id && d.tipo === 'baixar'){
+            baixarPdfs(d.autos || []);
+        } else if(pedido && d.id === pedido.id && d.tipo === 'encerrar'){
+            pedido = null;
+            salvarPedido();
+        }
+    });
+
+    // Recarregou a página no meio da consulta (ex.: voltou do login): continua.
+    if(pedido && pedido.fase === 'consultando'){
+        if(window.opener){
+            enviar({tipo: 'ack'});
+            consultar();
+        } else {
+            faixa('login feito. Volte ao sistema e clique em Consultar DETRAN de novo para terminar a consulta da placa ' + pedido.placa + '.', '#fd7e14');
+        }
+    }
+})();
