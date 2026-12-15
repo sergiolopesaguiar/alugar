@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Alugar - Ponte DETRAN
 // @namespace    https://sergiolopesaguiar.github.io/alugar/
-// @version      1.3.0
+// @version      1.4.0
 // @description  Liga o botão "Consultar DETRAN" da tela Multas do Sistema Alugar ao Dossiê do Veículo do DETRAN/SC. Só age quando a janela foi aberta pelo sistema.
 // @match        https://servicos.detran.sc.gov.br/*
 // @grant        none
@@ -238,10 +238,30 @@
         return null;
     }
 
+    // Infração que só aparece no histórico: abre "Ver histórico de infrações"
+    // e passa as páginas até achar o número do auto.
+    async function acharBotaoBaixarNoHistorico(numeroAuto){
+        let b = acharBotaoBaixar(numeroAuto);
+        if(b) return b;
+        const hist = [...document.querySelectorAll('button')].find(x => /hist[oó]rico de infra/i.test(x.textContent));
+        if(!hist) return null;
+        hist.click();
+        await sleep(2500);
+        for(let i = 0; i < 25; i++){
+            b = acharBotaoBaixar(numeroAuto);
+            if(b) return b;
+            const proximos = [...document.querySelectorAll('button.botao-paginacao')].filter((x, k) => k % 2 === 1 && !x.disabled);
+            if(!proximos.length) break;
+            proximos[proximos.length - 1].click();
+            await sleep(800);
+        }
+        return acharBotaoBaixar(numeroAuto);
+    }
+
     async function baixarPdfs(autos){
         for(const auto of autos){
             try {
-                const btn = acharBotaoBaixar(auto);
+                const btn = await acharBotaoBaixarNoHistorico(auto);
                 if(!btn) throw new Error('botão Baixar não encontrado no dossiê');
                 status('baixando o PDF da infração ' + String(auto).trim() + '...');
                 // O portal às vezes ignora o 1º clique em "Baixar" logo depois

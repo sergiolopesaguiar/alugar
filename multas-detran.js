@@ -65,6 +65,15 @@ function detranCodigoInfracao(inf){
     return p.length >= 3 && /^\d+$/.test(p[1].trim()) ? p[1].trim() : null;
 }
 
+// Regra do Sérgio (2026-12-14): multa por NÃO IDENTIFICAÇÃO DO INFRATOR
+// (NIC) é cadastrada normalmente (código de barras, PDF...), mas NÃO recebe
+// o e-mail com a infração e o requerimento - não há condutor a indicar.
+// O DETRAN abrevia ("MULTA POR NÃO IDENTIF.DO INFRATOR"), por isso compara o início.
+function detranEhNaoIdentificacao(descricao){
+    const t = String(descricao || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/\s+/g, ' ');
+    return /MULTA POR NAO IDENTIF/.test(t);
+}
+
 function detranEhDnit(orgao){
     return Number(orgao) === DETRAN_ORGAO_DNIT;
 }
@@ -374,7 +383,7 @@ function detranDesenhar(){
             <td>${n.registro.data_limite_defesa ? meFmtData(n.registro.data_limite_defesa) : '<span class="text-danger">sem data</span>'}</td>
             <td>${n.id ? '<i class="bi bi-check-circle text-success"></i> #' + n.id : (n.erro ? '<span class="text-danger">' + meEsc(n.erro) + '</span>' : '...')}</td>
             <td>${n.anexado ? '<i class="bi bi-paperclip text-success"></i> anexado' : (n.pdf ? 'PDF baixado' : (n.pdfErro ? '<span class="text-danger">' + meEsc(n.pdfErro) + '</span>' : '...'))}</td>
-            <td>${n.emailEnviado ? '<i class="bi bi-envelope-check text-success"></i> enviado' : (n.id && ['aguardando-email', 'fim'].includes(x.fase) ? `<button class="btn btn-sm btn-outline-primary py-0" onclick="detranAbrirEmail(${n.id})"><i class="bi bi-envelope"></i> preparar</button>` : '')}</td>
+            <td>${n.semEmail && !n.emailEnviado ? '<span class="text-muted" title="Multa por não identificação do infrator: e-mail não é enviado (regra)"><i class="bi bi-envelope-slash"></i> não enviar (NIC)</span>' : n.emailEnviado ? '<i class="bi bi-envelope-check text-success"></i> enviado' : (n.id && ['aguardando-email', 'fim'].includes(x.fase) ? `<button class="btn btn-sm btn-outline-primary py-0" onclick="detranAbrirEmail(${n.id})"><i class="bi bi-envelope"></i> preparar</button>` : '')}</td>
         </tr>`).join('');
     const porVeiculoHtml = lote ? x.fila.map((v, i) => {
         const p = x.porVeiculo[v.placa];
@@ -385,7 +394,7 @@ function detranDesenhar(){
 
     const botoes = [];
     if(x.fase === 'aguardando-anexo') botoes.push('<button class="btn btn-primary" onclick="detranAnexarPdfs()"><i class="bi bi-google"></i> Conectar Google e anexar os PDFs</button>');
-    if(x.fase === 'aguardando-email') botoes.push(`<button class="btn btn-primary" onclick="detranIniciarEmails()"><i class="bi bi-envelope"></i> Preparar e-mail${x.novas.filter(n => n.id && !n.emailEnviado).length > 1 ? 's' : ''} das infrações novas</button>`);
+    if(x.fase === 'aguardando-email') botoes.push(`<button class="btn btn-primary" onclick="detranIniciarEmails()"><i class="bi bi-envelope"></i> Preparar e-mail${x.novas.filter(detranEmailPendente).length > 1 ? 's' : ''} das infrações novas</button>`);
     if(lote && !['fim', 'erro', 'aguardando-anexo', 'aguardando-email', 'anexando'].includes(x.fase)) botoes.push('<button class="btn btn-outline-danger" onclick="detranParar()">Parar a consulta</button>');
 
     el.querySelector('.modal-content').innerHTML = `
@@ -671,7 +680,7 @@ async function detranProcessarDados(d){
     const novasDaPlaca = [];
     for(const n of plano.novas){
         const registro = detranRegistroNovaMulta(veiculo.id, n, hoje);
-        const item = {registro, placa, numeroAuto: n.inf.numeroAuto, id: null};
+        const item = {registro, placa, numeroAuto: n.inf.numeroAuto, id: null, semEmail: detranEhNaoIdentificacao(registro.descricao)};
         x.novas.push(item);
         // Confere de novo no banco logo antes de inserir (outra aba/usuário).
         const {data: ja} = await supabaseClient.from('multas').select('id, numero_auto');
@@ -691,7 +700,7 @@ async function detranProcessarDados(d){
         novasDaPlaca.push(item);
         x.resumo.novas++; pv.novas++;
         if(registro.codigo_barras){ x.resumo.codigos++; pv.codigos++; }
-        detranLog(`${meEsc(placa)}: infração nova ${meEsc(registro.numero_auto)} cadastrada (multa #${ins.id})${registro.codigo_barras ? ' com código de barras' : ''}${detranEhDnit(registro.orgao_autuador) ? ' - órgão 300 (DNIT)' : ''}.`, 'text-success');
+        detranLog(`${meEsc(placa)}: infração nova ${meEsc(registro.numero_auto)} cadastrada (multa #${ins.id})${registro.codigo_barras ? ' com código de barras' : ''}${detranEhDnit(registro.orgao_autuador) ? ' - órgão 300 (DNIT)' : ''}${item.semEmail ? ' - multa por não identificação do infrator: e-mail NÃO será enviado (regra)' : ''}.`, 'text-success');
         if(!registro.data_limite_defesa) detranPendencia(`${meEsc(placa)} / ${meEsc(registro.numero_auto)}: o DETRAN não informou a data limite de defesa/indicação.`);
     }
 
@@ -804,15 +813,21 @@ async function detranAnexarPdfs(){
     detranPassarParaEmails();
 }
 
+// Infração nova que ainda precisa do e-mail (não enviado e fora da regra de não identificação).
+function detranEmailPendente(n){
+    return !!n.id && !n.emailEnviado && !n.semEmail && !(emailsPorMulta.get(n.id) || []).length;
+}
+
 function detranPassarParaEmails(){
     const x = detranExec;
-    const pendentes = x.novas.filter(n => n.id && !n.emailEnviado && !(emailsPorMulta.get(n.id) || []).length);
+    const pendentes = x.novas.filter(detranEmailPendente);
     if(pendentes.length === 0){
         detranFinalizar();
         return;
     }
     x.fase = 'aguardando-email';
-    x.aviso = {tipo: 'info', html: `${pendentes.length} infração(ões) nova(s) cadastrada(s). Clique em <b>Preparar e-mail</b>: abre, uma de cada vez, a janela de e-mail já existente (destinatário = empresa responsável na data da infração, PDF + requerimento anexados). Confira e clique em <b>ENVIAR E-MAIL</b> em cada uma.`};
+    const nic = x.novas.filter(n => n.id && n.semEmail).length;
+    x.aviso = {tipo: 'info', html: `${nic ? nic + ' multa(s) por não identificação do infrator cadastrada(s) sem e-mail (regra). ' : ''}${pendentes.length} infração(ões) nova(s) aguardando e-mail. Clique em <b>Preparar e-mail</b>: abre, uma de cada vez, a janela de e-mail já existente (destinatário = empresa responsável na data da infração, PDF + requerimento anexados). Confira e clique em <b>ENVIAR E-MAIL</b> em cada uma.`};
     detranRegistrarResumo();
     detranDesenhar();
 }
@@ -820,12 +835,17 @@ function detranPassarParaEmails(){
 // Abre, uma por vez, a janela de e-mail de cada infração nova.
 function detranIniciarEmails(){
     const x = detranExec;
-    x.filaEmails = x.novas.filter(n => n.id && !n.emailEnviado && !(emailsPorMulta.get(n.id) || []).length).map(n => n.id);
+    x.filaEmails = x.novas.filter(detranEmailPendente).map(n => n.id);
     detranProximoEmail();
 }
 
 function detranAbrirEmail(multaId){
     const x = detranExec;
+    const item = x.novas.find(n => n.id === multaId);
+    if(item && item.semEmail){
+        alert('Multa por NÃO IDENTIFICAÇÃO DO INFRATOR: pela regra da consulta DETRAN, o e-mail com a infração e o requerimento não é enviado.');
+        return;
+    }
     if((emailsPorMulta.get(multaId) || []).length){
         alert('O e-mail desta multa já foi enviado (veja o histórico no envelope verde). Não será enviado de novo.');
         return;
@@ -880,7 +900,7 @@ function detranVerificarEmails(redesenhar){
             detranLog(`${meEsc(n.placa)} / ${meEsc(n.registro.numero_auto)}: e-mail enviado em ${meEsc(detranHoraBr(new Date(envios[0].enviado_em)))} (Data Email gravada).`, 'text-success');
         }
     });
-    const faltam = x.novas.filter(n => n.id && !n.emailEnviado);
+    const faltam = x.novas.filter(n => n.id && !n.emailEnviado && !n.semEmail);
     if(faltam.length === 0){
         detranFinalizar();
     } else if(redesenhar !== false){
@@ -905,7 +925,7 @@ function detranFinalizar(){
     const x = detranExec;
     detranLimparTimers();
     x.fase = 'fim';
-    x.novas.filter(n => n.id && !n.emailEnviado).forEach(n => {
+    x.novas.filter(n => n.id && !n.emailEnviado && !n.semEmail).forEach(n => {
         detranPendencia(`${meEsc(n.placa)} / ${meEsc(n.registro.numero_auto)}: e-mail ainda não enviado (use o envelope na linha da multa #${n.id}).`);
     });
     if(x.parado && Object.keys(x.porVeiculo).length < x.fila.length){
@@ -920,5 +940,5 @@ function detranFinalizar(){
 // Exporta as funções puras para os testes em Node (no navegador não faz nada).
 if(typeof module !== 'undefined' && module.exports){
     module.exports = {detranNormAuto, detranDigitos, detranOrgaoDaInfracao, detranCodigoInfracao, detranEhDnit, detranDebitoDoAuto,
-        detranSituacaoPg, detranPlanejar, detranRegistroNovaMulta, detranAssuntoComDnit, detranPlacaLiberada, detranSepararFrota, detranCortarRegistro};
+        detranSituacaoPg, detranPlanejar, detranRegistroNovaMulta, detranAssuntoComDnit, detranPlacaLiberada, detranSepararFrota, detranCortarRegistro, detranEhNaoIdentificacao};
 }
