@@ -43,6 +43,15 @@ const DETRAN_PLACAS_LIBERADAS = null;
 // para precisar disso).
 const DETRAN_PROGRESSO_CHAVE = 'alugarDetranProgresso';
 
+// Chave à parte para o "Último relatório" (ícone fora do modal, ao lado de
+// "Consultar DETRAN" - pedido do Sérgio em 2026-12-17). Guarda um resumo da
+// ÚLTIMA consulta concluída (frota ou placa única) com os mesmos números e
+// infrações novas do relatório em PDF, mas sobrevive mesmo depois que
+// alugarDetranProgresso já foi limpo (consulta concluída com sucesso) ou numa
+// consulta de placa única (que nunca usa alugarDetranProgresso). Só é
+// substituída pela consulta seguinte - nunca apagada sozinha.
+const DETRAN_ULTIMO_RELATORIO_CHAVE = 'alugarDetranUltimoRelatorio';
+
 // ====================================================================== funções puras
 // (sem DOM/rede - testadas isoladamente)
 
@@ -434,7 +443,15 @@ function detranInstalarBotao(){
     bReiniciar.onclick = () => detranReiniciarConsulta();
     bContinuar.insertAdjacentElement('afterend', bReiniciar);
 
+    const bUltimoRelatorio = document.createElement('button');
+    bUltimoRelatorio.id = 'btnUltimoRelatorioDetran';
+    bUltimoRelatorio.className = 'btn btn-outline-primary';
+    bUltimoRelatorio.innerHTML = '<i class="bi bi-file-earmark-pdf"></i> Último relatório';
+    bUltimoRelatorio.onclick = () => detranVerUltimoRelatorio();
+    bReiniciar.insertAdjacentElement('afterend', bUltimoRelatorio);
+
     detranAtualizarBotao();
+    detranAtualizarBotaoUltimoRelatorio();
 }
 
 // Status dos veículos (Ativo/Vendido): a lista da tela (veiculosCache) não
@@ -652,6 +669,70 @@ function detranVerRelatorio(){
     }
     janela.document.write(html);
     janela.document.close();
+}
+
+// -------------------------------------------------- "Último relatório" (ícone fora do modal)
+// Salva um retrato (snapshot) serializável da consulta que acabou de terminar
+// - mesmo formato de "novas" já usado em detranProgressoSalvar (sem o blob do
+// PDF, que não dá para guardar no localStorage) - para o botão "Último
+// relatório" poder reabrir o mesmo relatório depois, mesmo sem nenhuma
+// consulta rodando (página recarregada, navegador reaberto, ou consulta de
+// placa única que nunca usa alugarDetranProgresso).
+function detranSalvarUltimoRelatorio(){
+    const x = detranExec;
+    if(!x) return;
+    try {
+        const novas = (x.novas || []).map(n => ({
+            id: n.id || null, placa: n.placa, numeroAuto: n.numeroAuto, registro: n.registro,
+            erro: n.erro || null, anexado: !!n.anexado, emailEnviado: n.emailEnviado || null,
+            semEmail: !!n.semEmail,
+            pdfErro: n.pdfErro || (n.id && !n.anexado && !n.pdf ? 'PDF ainda não anexado' : null)
+        }));
+        const dados = {
+            versao: 1,
+            geral: !!x.geral,
+            concluidaEm: x.resumo.em || new Date().toISOString(),
+            fila: (x.filaOriginal || x.fila || []).map(v => ({id: v.id, placa: v.placa, renavam: v.renavam})),
+            porVeiculo: x.porVeiculo || {},
+            resumo: x.resumo,
+            novas
+        };
+        localStorage.setItem(DETRAN_ULTIMO_RELATORIO_CHAVE, JSON.stringify(dados));
+    } catch(e){}
+    detranAtualizarBotaoUltimoRelatorio();
+}
+
+function detranUltimoRelatorioLer(){
+    try { return JSON.parse(localStorage.getItem(DETRAN_ULTIMO_RELATORIO_CHAVE) || 'null'); } catch(e){ return null; }
+}
+
+// Botão fora do modal, ao lado de "Consultar DETRAN" - funciona mesmo sem
+// nenhuma consulta rodando nesta aba (lê só o que foi salvo da última vez).
+function detranVerUltimoRelatorio(){
+    const dados = detranUltimoRelatorioLer();
+    if(!dados){
+        alert('Ainda não há nenhuma consulta DETRAN concluída nesta máquina.');
+        return;
+    }
+    const x = {geral: dados.geral, fila: dados.fila, filaOriginal: dados.fila, porVeiculo: dados.porVeiculo, resumo: dados.resumo, novas: dados.novas};
+    const html = detranMontarHtmlRelatorio(x);
+    const janela = window.open('', '_blank');
+    if(!janela){
+        alert('O navegador bloqueou a abertura da nova aba. Permita pop-ups para este site e tente de novo.');
+        return;
+    }
+    janela.document.write(html);
+    janela.document.close();
+}
+
+function detranAtualizarBotaoUltimoRelatorio(){
+    const b = document.getElementById('btnUltimoRelatorioDetran');
+    if(!b) return;
+    const dados = detranUltimoRelatorioLer();
+    b.disabled = !dados;
+    b.title = dados
+        ? `Ver o relatório da última consulta DETRAN concluída (${detranHoraBr(new Date(dados.concluidaEm))})`
+        : 'Nenhuma consulta DETRAN concluída ainda nesta máquina';
 }
 
 function detranLog(html, cls){
@@ -1246,6 +1327,7 @@ function detranFinalizar(){
     }
     detranRegistrarResumo();
     detranProgressoSalvar();
+    detranSalvarUltimoRelatorio();
     if(x.geral && detranProgressoNadaPendente(detranProgressoLer())) detranProgressoLimpar();
     x.aviso = {tipo: 'success', html: 'Consulta concluída. Nenhum pagamento foi feito; multas PAGO/AGENDADO não foram alteradas.'};
     detranLog('Consulta finalizada.');
