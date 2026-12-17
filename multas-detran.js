@@ -511,6 +511,7 @@ function detranDesenhar(){
             '<button class="btn btn-outline-secondary" onclick="detranReiniciarConsulta()"><i class="bi bi-arrow-counterclockwise"></i> Reiniciar consulta</button>'
         );
     }
+    if(x.fase === 'fim') botoes.push('<button class="btn btn-outline-primary" onclick="detranVerRelatorio()"><i class="bi bi-file-earmark-pdf"></i> Ver relatório</button>');
 
     const totalFrotaUi = (x.filaOriginal || x.fila).length;
     const placaUnicaUi = meEsc((x.fila[0] || (x.filaOriginal || [])[0] || {}).placa || '');
@@ -547,6 +548,110 @@ function detranDesenhar(){
             ${botoes.join('')}
             <button class="btn btn-outline-secondary" onclick="detranFechar()">Fechar</button>
         </div>`;
+}
+
+// ====================================================================== relatório (para visualizar / salvar em PDF / enviar por e-mail)
+// Mesmo padrão já usado no sistema (Relatório de Cobrança de Terceiros,
+// Nota de Locação): documento HTML autocontido, sem depender de biblioteca
+// nenhuma, aberto numa aba nova, pronto para "Imprimir / Salvar em PDF" -
+// o PDF salvo dali é o arquivo que o Sérgio anexa/envia por e-mail do jeito
+// que preferir (Gmail, Outlook...). Pedido 2026-12-17: resumo + infrações
+// novas + pendências (sem o log/andamento e sem o detalhe por placa).
+function detranMontarHtmlRelatorio(x){
+    const r = x.resumo;
+    const lote = !!x.geral && (x.filaOriginal || x.fila).length > 1;
+    const totalFrota = (x.filaOriginal || x.fila).length;
+    const escopo = lote ? `Frota - ${totalFrota} veículo${totalFrota > 1 ? 's' : ''}` : meEsc((x.fila[0] || (x.filaOriginal || [])[0] || {}).placa || '');
+    const geradoEm = new Date().toLocaleString('pt-BR', {day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'});
+    const concluidaEm = r.em ? detranHoraBr(new Date(r.em)) : geradoEm;
+
+    const stats = [
+        [lote ? 'Placas consultadas' : 'Placa consultada', lote ? `${Object.keys(x.porVeiculo).length} de ${totalFrota}` : escopo],
+        ['Multas em aberto no DETRAN', r.encontradas],
+        ['Boletos no DETRAN', r.boletos],
+        ['Novas infrações cadastradas', r.novas],
+        ['Códigos de barras inseridos', r.codigos],
+        ['Documentos anexados', r.anexos],
+        ['E-mails enviados', r.emails],
+        ['Consulta concluída em', meEsc(concluidaEm)]
+    ];
+    const statsHtml = stats.map(([t, v]) => `<div class="stat"><div class="rotulo">${t}</div><div class="valor">${v}</div></div>`).join('');
+
+    const statusCadastro = n => n.id ? `Cadastrada (#${n.id})` : (n.erro ? `Não cadastrada - ${meEsc(n.erro)}` : 'Não cadastrada');
+    const statusPdf = n => n.anexado ? 'Anexado' : (n.pdf ? 'PDF baixado, ainda não anexado' : (n.pdfErro ? meEsc(n.pdfErro) : 'Pendente'));
+    const statusEmail = n => (n.semEmail && !n.emailEnviado) ? 'Não enviar (não identificação do infrator)' : (n.emailEnviado ? `Enviado em ${meEsc(detranHoraBr(new Date(n.emailEnviado)))}` : 'Pendente');
+
+    const novasHtml = (x.novas || []).map(n => `
+        <tr>
+            <td>${meEsc(n.placa)}</td>
+            <td>${meEsc(n.registro.numero_auto)}${detranEhDnit(n.registro.orgao_autuador) ? ' (DNIT)' : ''}</td>
+            <td>${n.registro.data_infracao ? meFmtData(n.registro.data_infracao) : ''}</td>
+            <td class="text-end">R$ ${meFmtValor(n.registro.valor)}</td>
+            <td>${n.registro.data_limite_defesa ? meFmtData(n.registro.data_limite_defesa) : 'sem data'}</td>
+            <td>${statusCadastro(n)}</td>
+            <td>${statusPdf(n)}</td>
+            <td>${statusEmail(n)}</td>
+        </tr>`).join('');
+
+    const pendHtml = (r.pendencias || []).map(p => `<li>${p}</li>`).join('');
+
+    return `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<title>Relatório da Consulta DETRAN/SC</title>
+<style>
+    @page { margin: 0; }
+    body { font-family: Arial, Helvetica, sans-serif; color: #000; margin: 0; padding: 24px; }
+    @media print { body { padding: 16mm 14mm; } }
+    h1 { font-size: 20px; margin: 0 0 4px; }
+    .subtitulo { color: #555; font-size: 13px; margin-bottom: 20px; }
+    .stats { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 20px; }
+    .stat { border: 1px solid #ccc; border-radius: 4px; padding: 8px 12px; min-width: 150px; }
+    .stat .rotulo { font-size: 11px; color: #555; }
+    .stat .valor { font-size: 16px; font-weight: bold; }
+    h2 { font-size: 15px; margin: 24px 0 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { border: 1px solid #ccc; padding: 5px 7px; }
+    th { background: #f0f0f0; text-align: left; }
+    ul.pendencias { font-size: 12px; padding-left: 20px; }
+    .sem-pendencia { font-size: 12px; color: #555; }
+    .toolbar { margin-bottom: 20px; }
+    .toolbar button { padding: 8px 16px; margin-right: 8px; font-size: 14px; cursor: pointer; }
+    @media print { .toolbar { display: none !important; } }
+</style>
+</head>
+<body>
+    <div class="toolbar">
+        <button onclick="window.print()">Imprimir / Salvar em PDF</button>
+        <button onclick="window.close()">Fechar</button>
+    </div>
+    <h1>Relatório da Consulta DETRAN/SC</h1>
+    <div class="subtitulo">${escopo} - gerado em ${geradoEm}</div>
+    <div class="stats">${statsHtml}</div>
+    <h2>Infrações novas cadastradas (${(x.novas || []).length})</h2>
+    ${(x.novas || []).length ? `<table>
+        <thead><tr><th>Placa</th><th>Auto</th><th>Data</th><th class="text-end">Valor</th><th>Limite defesa/indicação</th><th>Cadastro</th><th>Documento</th><th>E-mail</th></tr></thead>
+        <tbody>${novasHtml}</tbody>
+    </table>` : '<div class="sem-pendencia">Nenhuma infração nova nesta consulta.</div>'}
+    <h2>Pendências / avisos (${(r.pendencias || []).length})</h2>
+    ${(r.pendencias || []).length ? `<ul class="pendencias">${pendHtml}</ul>` : '<div class="sem-pendencia">Nenhuma pendência.</div>'}
+</body>
+</html>`;
+}
+
+// Botão "Ver relatório" (rodapé do modal, disponível quando a consulta termina).
+function detranVerRelatorio(){
+    const x = detranExec;
+    if(!x) return;
+    const html = detranMontarHtmlRelatorio(x);
+    const janela = window.open('', '_blank');
+    if(!janela){
+        alert('O navegador bloqueou a abertura da nova aba. Permita pop-ups para este site e tente de novo.');
+        return;
+    }
+    janela.document.write(html);
+    janela.document.close();
 }
 
 function detranLog(html, cls){
@@ -1139,5 +1244,5 @@ function detranFinalizar(){
 if(typeof module !== 'undefined' && module.exports){
     module.exports = {detranNormAuto, detranDigitos, detranOrgaoDaInfracao, detranCodigoInfracao, detranEhDnit, detranDebitoDoAuto,
         detranSituacaoPg, detranPlanejar, detranRegistroNovaMulta, detranAssuntoComDnit, detranPlacaLiberada, detranSepararFrota, detranCortarRegistro, detranEhNaoIdentificacao,
-        detranProgressoNadaPendente};
+        detranProgressoNadaPendente, detranMontarHtmlRelatorio};
 }
