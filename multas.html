@@ -194,7 +194,17 @@
 
                     <div class="col-12 col-sm-6 col-md-2">
                         <label class="form-label mb-0 small text-muted">Registro Pg Detran</label>
-                        <input id="registroPgDetran" class="form-control" placeholder="Ex: PAGO, AGUARDANDO" title="Registro do pagamento no Detran">
+                        <select id="registroPgDetran" class="form-select" title="Registro do pagamento no Detran" onchange="alternarDataAgendamentoDetran()">
+                            <option value="">(não informado)</option>
+                            <option value="PAGO">PAGO</option>
+                            <option value="AGENDADO">AGENDADO</option>
+                            <option value="AGUARDANDO">AGUARDANDO</option>
+                        </select>
+                    </div>
+
+                    <div class="col-12 col-sm-6 col-md-2 d-none" id="colDataAgendamentoDetran">
+                        <label class="form-label mb-0 small text-muted">Data do Agendamento</label>
+                        <input id="dataAgendamentoDetran" type="date" class="form-control" title="Data do agendamento do pagamento no Detran (obrigatória quando Registro Pg Detran = AGENDADO)">
                     </div>
 
                     <div class="col-12 col-sm-6 col-md-2">
@@ -359,7 +369,7 @@
 
 <script src="auth.js?v=3"></script>
 
-<script src="multas.js?v=13"></script>
+<script src="multas.js?v=14"></script>
 
 <script src="multas-email.js?v=5"></script>
 

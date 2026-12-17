@@ -652,6 +652,64 @@ function renderizarLista(lista){
 
 }
 
+// ---------------------------------------------------------------- Registro Pg Detran (select + data do agendamento)
+// Pedido do Sérgio (2026-12-17): trocar o campo livre "Registro Pg Detran" por
+// um menu de seleção (PAGO / AGENDADO / AGUARDANDO) com um campo de data que
+// aparece automaticamente - e é obrigatório - quando a opção é AGENDADO. O
+// valor continua gravado como texto único em multas.registro_pg_detran (sem
+// mudar o banco), no formato "AGENDADO DD/MM/AAAA" para manter a classificação
+// de situacaoPagamentoDetran() (multas-codigo-barras.js) e a integração com o
+// DETRAN (multas-detran.js) funcionando exatamente como antes.
+
+// Mostra/esconde o campo de data conforme a opção escolhida no select.
+function alternarDataAgendamentoDetran(){
+    const sel = document.getElementById("registroPgDetran");
+    const col = document.getElementById("colDataAgendamentoDetran");
+    if(!sel || !col) return;
+    col.classList.toggle('d-none', sel.value !== 'AGENDADO');
+}
+
+// Monta o texto final a gravar em registro_pg_detran a partir da seleção do
+// menu e (quando AGENDADO) da data escolhida (yyyy-mm-dd, valor de <input type=date>).
+// Chamar só depois de validar que, se selecao === 'AGENDADO', dataIso foi informada.
+function comporRegistroPgDetran(selecao, dataIso){
+    if(selecao === 'AGENDADO'){
+        if(!dataIso) return '';
+        const [ano, mes, dia] = dataIso.split('-');
+        return `AGENDADO ${dia}/${mes}/${ano}`;
+    }
+    return selecao || '';
+}
+
+// Caminho inverso: a partir do texto hoje gravado (gerado pelo código acima,
+// ou texto livre antigo como "AGENDADO 05/01", "AGENDADO 02/02/2026", "PAGO",
+// "AGUARDANDO"), descobre que opção do menu marcar e, se der, a data a
+// preencher (yyyy-mm-dd). Usa a mesma classificação de situacaoPagamentoDetran
+// (PAGO / AGENDADO / senão pendente) para nunca divergir do ícone de código de
+// barras e do alerta de boletos a pagar - só reaproveita em formato de menu.
+function interpretarRegistroPgDetran(texto){
+    const t = String(texto || '').trim();
+    if(!t) return {selecao: '', dataIso: ''};
+    const situacao = typeof situacaoPagamentoDetran === 'function' ? situacaoPagamentoDetran(t) : null;
+    if(situacao === 'pago') return {selecao: 'PAGO', dataIso: ''};
+    if(situacao === 'agendado'){
+        const m = t.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})\b/);
+        if(m){
+            const dia = m[1].padStart(2, '0');
+            const mes = m[2].padStart(2, '0');
+            const ano = m[3];
+            return {selecao: 'AGENDADO', dataIso: `${ano}-${mes}-${dia}`};
+        }
+        // Formato antigo sem ano (ex.: "AGENDADO 05/01") - sem como saber o ano
+        // com segurança; deixa a data em branco (o usuário terá que escolhê-la
+        // para conseguir salvar de novo, já que agora é obrigatória).
+        return {selecao: 'AGENDADO', dataIso: ''};
+    }
+    // 'pendente' cobre tanto AGUARDANDO quanto qualquer texto antigo não
+    // reconhecido - mesma régua já usada pelo ícone vermelho/código de barras.
+    return {selecao: 'AGUARDANDO', dataIso: ''};
+}
+
 async function editar(id){
 
     const {data, error} = await supabaseClient
@@ -674,7 +732,10 @@ async function editar(id){
     document.getElementById("dataLimiteDefesa").value = data.data_limite_defesa ?? '';
     document.getElementById("dataEmail").value = data.data_email ?? '';
     document.getElementById("indicada").value = data.indicada ?? '';
-    document.getElementById("registroPgDetran").value = data.registro_pg_detran ?? '';
+    const interpretadoRegistroPg = interpretarRegistroPgDetran(data.registro_pg_detran);
+    document.getElementById("registroPgDetran").value = interpretadoRegistroPg.selecao;
+    document.getElementById("dataAgendamentoDetran").value = interpretadoRegistroPg.dataIso;
+    alternarDataAgendamentoDetran();
     document.getElementById("cobrancaTerceiro").value = data.cobranca_terceiro ?? '';
     document.getElementById("observacao").value = data.observacao ?? '';
 
@@ -697,6 +758,8 @@ function cancelarEdicao(){
     document.getElementById("dataEmail").value = '';
     document.getElementById("indicada").value = '';
     document.getElementById("registroPgDetran").value = '';
+    document.getElementById("dataAgendamentoDetran").value = '';
+    alternarDataAgendamentoDetran();
     document.getElementById("cobrancaTerceiro").value = '';
     document.getElementById("observacao").value = '';
 
@@ -747,7 +810,8 @@ async function salvar(){
     const dataLimiteDefesa = document.getElementById("dataLimiteDefesa").value;
     const dataEmail = document.getElementById("dataEmail").value;
     const indicada = document.getElementById("indicada").value;
-    const registroPgDetran = document.getElementById("registroPgDetran").value.trim();
+    const registroPgDetranSel = document.getElementById("registroPgDetran").value;
+    const dataAgendamentoDetran = document.getElementById("dataAgendamentoDetran").value;
     const cobrancaTerceiro = document.getElementById("cobrancaTerceiro").value.trim();
     const observacao = document.getElementById("observacao").value.trim();
 
@@ -755,6 +819,13 @@ async function salvar(){
         alert('Selecione o veículo (placa).');
         return;
     }
+
+    if(registroPgDetranSel === 'AGENDADO' && !dataAgendamentoDetran){
+        alert('Informe a data do agendamento para salvar com Registro Pg Detran = AGENDADO.');
+        return;
+    }
+
+    const registroPgDetran = comporRegistroPgDetran(registroPgDetranSel, dataAgendamentoDetran);
 
     const dados = {
         veiculo_id: Number(veiculoId),
@@ -797,4 +868,8 @@ async function salvar(){
 
 }
 
-checarLogin();
+if(typeof module !== 'undefined' && module.exports){
+    module.exports = {comporRegistroPgDetran, interpretarRegistroPgDetran};
+} else {
+    checarLogin();
+}
