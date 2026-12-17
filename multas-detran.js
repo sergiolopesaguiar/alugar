@@ -1017,7 +1017,19 @@ async function detranProcessarDados(d){
             detranPendencia(`${meEsc(placa)} / ${meEsc(n.registro.numero_auto)}: o PDF não chegou do DETRAN (tempo esgotado). Anexe manualmente pelo clipe.`);
         });
         detranProximoVeiculo();
-    }, 30000 + 50000 * novasDaPlaca.length);
+    }, detranTimeoutPdfMs(novasDaPlaca.length));
+}
+
+// Quanto esperar (ms) pelo(s) PDF(s) de uma placa antes de desistir e marcar
+// "tempo esgotado" (2026-12-17, depois de ver isso acontecer em produção com
+// autos que só existem no "Histórico de infrações" da ponte - esse caminho
+// abre o histórico, folheia até 25 páginas e ainda tenta clicar em Baixar até
+// 3 vezes, o que sozinho já pode passar de 70s quando o DETRAN está lento; o
+// valor antigo (30s + 50s por infração, ou seja 80s para 1 infração) deixava
+// pouca margem e vinha estourando). Cada infração nova é baixada em sequência
+// pela ponte, por isso o orçamento cresce por infração.
+function detranTimeoutPdfMs(qtdNovas){
+    return 20000 + 100000 * qtdNovas;
 }
 
 async function detranInserirMulta(registro){
@@ -1244,5 +1256,5 @@ function detranFinalizar(){
 if(typeof module !== 'undefined' && module.exports){
     module.exports = {detranNormAuto, detranDigitos, detranOrgaoDaInfracao, detranCodigoInfracao, detranEhDnit, detranDebitoDoAuto,
         detranSituacaoPg, detranPlanejar, detranRegistroNovaMulta, detranAssuntoComDnit, detranPlacaLiberada, detranSepararFrota, detranCortarRegistro, detranEhNaoIdentificacao,
-        detranProgressoNadaPendente, detranMontarHtmlRelatorio};
+        detranProgressoNadaPendente, detranMontarHtmlRelatorio, detranTimeoutPdfMs};
 }
