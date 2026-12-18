@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Alugar - Ponte DETRAN
 // @namespace    https://sergiolopesaguiar.github.io/alugar/
-// @version      1.6.0
+// @version      1.7.0
 // @description  Liga o botão "Consultar DETRAN" da tela Multas do Sistema Alugar ao Dossiê do Veículo do DETRAN/SC. Só age quando a janela foi aberta pelo sistema.
 // @match        https://servicos.detran.sc.gov.br/*
 // @grant        none
@@ -307,10 +307,16 @@
     // --------------------------------------------------------------- boletos
     // Diferente do PDF da infração (achado pelo número do auto, que aparece
     // como texto na folha), o débito é achado pelo botão "Baixar Boleto" perto
-    // dele: sobe até 10 níveis a partir de cada botão candidato e confere se o
-    // bloco contém a linha digitável (só dígitos) ou o idDebito procurado. Com
-    // um só botão "Baixar Boleto" na tela (caso comum: 1 débito pendente),
-    // usa ele direto, sem precisar casar texto.
+    // dele. Achado em 2026-12-18 (28 de 30 boletos falhando com "botão não
+    // encontrado" quando o dossiê tem MAIS DE UM débito): a tela nunca mostra
+    // a linha digitável nem o idDebito como texto (o bloco mostra literalmente
+    // "COPIAR LINHA DIGITÁVEL Não disponível" - o valor só existe via clique/
+    // clipboard), então casar por esses dois campos nunca batia e a consulta
+    // caía sempre no "não encontrado" assim que havia 2+ débitos na tela. O
+    // campo que REALMENTE aparece visível perto do botão é a descricaoClasse
+    // (ex.: "SIE-008785-55290473N-5002") - é por ela que a casagem deve ser
+    // feita. Com um só botão "Baixar Boleto" na tela (caso comum: 1 débito
+    // pendente), usa ele direto, sem precisar casar texto.
     function botoesBaixarBoleto(){
         return [...document.querySelectorAll('button')].filter(b => /BAIXAR\s*BOLETO/i.test(b.textContent));
     }
@@ -319,6 +325,7 @@
         const botoes = botoesBaixarBoleto();
         if(botoes.length === 0) return null;
         if(botoes.length === 1) return botoes[0];
+        const descAlvo = String(deb.descricaoClasse || '').trim();
         const linhaAlvo = String(deb.linhaDigitavel || '').replace(/\D/g, '');
         const idAlvo = String(deb.idDebito || '').trim();
         for(const b of botoes){
@@ -328,7 +335,7 @@
                 if(!no) break;
                 const texto = no.textContent || '';
                 const digitos = texto.replace(/\D/g, '');
-                if((linhaAlvo && digitos.includes(linhaAlvo)) || (idAlvo && texto.includes(idAlvo))) return b;
+                if((descAlvo && texto.includes(descAlvo)) || (linhaAlvo && digitos.includes(linhaAlvo)) || (idAlvo && texto.includes(idAlvo))) return b;
             }
         }
         return null;
