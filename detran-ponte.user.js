@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Alugar - Ponte DETRAN
 // @namespace    https://sergiolopesaguiar.github.io/alugar/
-// @version      1.7.1
+// @version      1.7.2
 // @description  Liga o botão "Consultar DETRAN" da tela Multas do Sistema Alugar ao Dossiê do Veículo do DETRAN/SC. Só age quando a janela foi aberta pelo sistema.
 // @match        https://servicos.detran.sc.gov.br/*
 // @grant        none
@@ -321,19 +321,29 @@
         return [...document.querySelectorAll('button')].filter(b => /BAIXAR\s*BOLETO/i.test(b.textContent));
     }
 
-    function acharBotaoBoleto(deb){
+    // Achado em 2026-12-18 (teste real, QAZ0C01): subindo até 10 níveis de
+    // ancestral, a partir do 2º nível o container já engloba a LISTA INTEIRA
+    // de débitos (".lista-debitos"), onde o texto de TODOS os débitos aparece
+    // junto - então, para o 2º débito em diante, a descricaoClasse batia
+    // nesse ancestral comum e a função sempre devolvia o 1º botão da tela
+    // (os dois débitos acabavam usando o mesmo botão). Por isso agora recebe
+    // a lista completa de débitos e para de subir assim que o ancestral já
+    // mistura a descricaoClasse de OUTRO débito (achou um nível amplo demais).
+    function acharBotaoBoleto(deb, todosDebitos){
         const botoes = botoesBaixarBoleto();
         if(botoes.length === 0) return null;
         if(botoes.length === 1) return botoes[0];
         const descAlvo = String(deb.descricaoClasse || '').trim();
         const linhaAlvo = String(deb.linhaDigitavel || '').replace(/\D/g, '');
         const idAlvo = String(deb.idDebito || '').trim();
+        const outras = (todosDebitos || []).filter(d => d !== deb).map(d => String(d.descricaoClasse || '').trim()).filter(Boolean);
         for(const b of botoes){
             let no = b;
             for(let i = 0; i < 10 && no; i++){
                 no = no.parentElement;
                 if(!no) break;
                 const texto = no.textContent || '';
+                if(outras.some(o => texto.includes(o))) break;
                 const digitos = texto.replace(/\D/g, '');
                 if((descAlvo && texto.includes(descAlvo)) || (linhaAlvo && digitos.includes(linhaAlvo)) || (idAlvo && texto.includes(idAlvo))) return b;
             }
@@ -346,9 +356,9 @@
     // seção de débitos) - um teste manual 1-2s depois, na mesma página,
     // sempre achava. Por isso espera até 5s (10 tentativas de 500ms) antes de
     // desistir, em vez de checar só uma vez.
-    async function esperarBotaoBoleto(deb){
+    async function esperarBotaoBoleto(deb, todosDebitos){
         for(let i = 0; i < 10; i++){
-            const b = acharBotaoBoleto(deb);
+            const b = acharBotaoBoleto(deb, todosDebitos);
             if(b) return b;
             await sleep(500);
         }
@@ -358,7 +368,7 @@
     async function baixarBoletos(debitos){
         for(const deb of debitos){
             try {
-                const btn = await esperarBotaoBoleto(deb);
+                const btn = await esperarBotaoBoleto(deb, debitos);
                 if(!btn) throw new Error('botão "Baixar Boleto" não encontrado no dossiê (' + botoesBaixarBoleto().length + ' botão(ões) na tela)');
                 status('baixando o boleto do débito...');
                 let capt = null;
@@ -366,7 +376,7 @@
                     capt = await new Promise(ok => {
                         const t = setTimeout(() => { capturar = null; ok(null); }, 15000);
                         capturar = r => { clearTimeout(t); ok(r); };
-                        (acharBotaoBoleto(deb) || btn).click();
+                        (acharBotaoBoleto(deb, debitos) || btn).click();
                     });
                     if(!capt && tentativa < 3) status('o DETRAN não respondeu - tentando de novo (' + (tentativa + 1) + '/3)...');
                 }
