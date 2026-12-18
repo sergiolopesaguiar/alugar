@@ -480,7 +480,7 @@ async function carregarVeiculos(){
 
     const {data, error} = await supabaseClient
         .from('veiculos_terceiros')
-        .select('id, placa, renavam, proprietario_nome, proprietario_email, situacao, observacoes')
+        .select('id, placa, renavam, proprietario_nome, proprietario_email, situacao, observacoes, uf, proprietario_documento')
         .order('placa');
 
     const select = document.getElementById('veiculoId');
@@ -890,10 +890,15 @@ async function salvar(){
 let veiculosTerceirosCacheCompleto = [];   // todos (ativos e inativos), para a tabela do modal
 let editandoVeiculoTerceiroId = null;
 
+// UFs com integração de consulta DETRAN conhecida (pedido do Sérgio, 2026-12).
+// Usada no select de cadastro e, futuramente, para a consulta DETRAN decidir
+// qual portal abrir a partir da UF do veículo.
+const UFS_DETRAN_CONHECIDAS = ['SC', 'ES', 'MT', 'RS', 'DF', 'PR', 'RJ', 'GO', 'MS'];
+
 async function carregarVeiculosTerceirosCompleto(){
     const {data, error} = await supabaseClient
         .from('veiculos_terceiros')
-        .select('id, placa, renavam, proprietario_nome, proprietario_email, observacoes, situacao')
+        .select('id, placa, renavam, proprietario_nome, proprietario_email, observacoes, situacao, uf, proprietario_documento')
         .order('placa');
     if(error){ alert(error.message); return; }
     veiculosTerceirosCacheCompleto = data || [];
@@ -912,6 +917,7 @@ function desenharModalVeiculosTerceiros(msg, tipoMsg){
         <tr>
             <td>${meEsc(v.placa)}</td>
             <td>${meEsc(v.renavam || '')}</td>
+            <td>${meEsc(v.uf || '')}</td>
             <td>${meEsc(v.proprietario_nome || '')}</td>
             <td class="text-break">${meEsc(v.proprietario_email || '')}</td>
             <td><span class="badge ${v.situacao === 'ativo' ? 'bg-success' : 'bg-secondary'}">${v.situacao === 'ativo' ? 'Ativo' : 'Inativo'}</span></td>
@@ -932,22 +938,30 @@ function desenharModalVeiculosTerceiros(msg, tipoMsg){
             ${msg ? `<div class="alert alert-${tipoMsg || 'info'} py-2">${msg}</div>` : ''}
             <div class="table-responsive mb-3">
                 <table class="table table-sm align-middle mb-0">
-                    <thead><tr><th>Placa</th><th>RENAVAM</th><th>Proprietário</th><th>E-mail</th><th>Situação</th><th>Ações</th></tr></thead>
-                    <tbody>${linhas || '<tr><td colspan="6" class="text-muted">Nenhum veículo de terceiro cadastrado ainda.</td></tr>'}</tbody>
+                    <thead><tr><th>Placa</th><th>RENAVAM</th><th>UF</th><th>Proprietário</th><th>E-mail</th><th>Situação</th><th>Ações</th></tr></thead>
+                    <tbody>${linhas || '<tr><td colspan="7" class="text-muted">Nenhum veículo de terceiro cadastrado ainda.</td></tr>'}</tbody>
                 </table>
             </div>
             <div class="border rounded p-3 bg-light">
                 <h6 class="mb-2">${v ? 'Editar veículo de terceiro' : 'Cadastrar veículo de terceiro'}</h6>
                 <div class="row g-2">
-                    <div class="col-12 col-md-4">
+                    <div class="col-12 col-md-3">
                         <label class="form-label mb-0 small">Placa *</label>
                         <input id="vtPlaca" class="form-control form-control-sm text-uppercase" maxlength="8" value="${meEsc(v?.placa || '')}">
                     </div>
-                    <div class="col-12 col-md-4">
+                    <div class="col-12 col-md-3">
                         <label class="form-label mb-0 small">RENAVAM</label>
                         <input id="vtRenavam" class="form-control form-control-sm" value="${meEsc(v?.renavam || '')}">
                     </div>
-                    <div class="col-12 col-md-4">
+                    <div class="col-6 col-md-2">
+                        <label class="form-label mb-0 small">UF/Documento</label>
+                        <select id="vtUf" class="form-select form-select-sm">
+                            <option value="">(não informada)</option>
+                            ${UFS_DETRAN_CONHECIDAS.map(uf => `<option value="${uf}" ${v?.uf === uf ? 'selected' : ''}>${uf}</option>`).join('')}
+                            <option value="OUTRO" ${v?.uf && !UFS_DETRAN_CONHECIDAS.includes(v.uf) ? 'selected' : ''}>Outra UF</option>
+                        </select>
+                    </div>
+                    <div class="col-6 col-md-4">
                         <label class="form-label mb-0 small">Situação</label>
                         <select id="vtSituacao" class="form-select form-select-sm">
                             <option value="ativo" ${(!v || v.situacao === 'ativo') ? 'selected' : ''}>Ativo</option>
@@ -957,6 +971,10 @@ function desenharModalVeiculosTerceiros(msg, tipoMsg){
                     <div class="col-12 col-md-6">
                         <label class="form-label mb-0 small">Nome do proprietário *</label>
                         <input id="vtProprietarioNome" class="form-control form-control-sm" value="${meEsc(v?.proprietario_nome || '')}">
+                    </div>
+                    <div class="col-12 col-md-6">
+                        <label class="form-label mb-0 small">CPF/CNPJ do proprietário</label>
+                        <input id="vtProprietarioDocumento" class="form-control form-control-sm" value="${meEsc(v?.proprietario_documento || '')}" placeholder="exigido pela consulta DETRAN em alguns estados (ex.: MT, RJ)">
                     </div>
                     <div class="col-12 col-md-6">
                         <label class="form-label mb-0 small">E-mail do proprietário *</label>
@@ -971,7 +989,7 @@ function desenharModalVeiculosTerceiros(msg, tipoMsg){
                     <button class="btn btn-sm btn-primary" onclick="salvarVeiculoTerceiro()"><i class="bi bi-save"></i> ${v ? 'Atualizar' : 'Salvar'}</button>
                     ${v ? '<button class="btn btn-sm btn-outline-secondary" onclick="cancelarEdicaoVeiculoTerceiro()">Cancelar edição</button>' : ''}
                 </div>
-                <div class="small text-muted mt-1">É o e-mail do proprietário que recebe automaticamente as infrações novas encontradas na consulta DETRAN. O e-mail de infração aceita vários endereços separados por ponto e vírgula.</div>
+                <div class="small text-muted mt-1">É o e-mail do proprietário que recebe automaticamente as infrações novas encontradas na consulta DETRAN. O e-mail de infração aceita vários endereços separados por ponto e vírgula. A UF/Documento indica em qual estado o veículo é registrado e qual portal do DETRAN a consulta deve abrir.</div>
             </div>
         </div>
         <div class="modal-footer">
@@ -993,8 +1011,11 @@ async function salvarVeiculoTerceiro(){
 
     const placa = document.getElementById('vtPlaca').value.trim().toUpperCase();
     const renavam = document.getElementById('vtRenavam').value.trim();
+    const ufSelecionada = document.getElementById('vtUf').value;
+    const uf = ufSelecionada === 'OUTRO' ? null : (ufSelecionada || null);
     const situacao = document.getElementById('vtSituacao').value;
     const proprietarioNome = document.getElementById('vtProprietarioNome').value.trim();
+    const proprietarioDocumento = document.getElementById('vtProprietarioDocumento').value.trim();
     const proprietarioEmailTexto = document.getElementById('vtProprietarioEmail').value.trim();
     const observacoes = document.getElementById('vtObservacoes').value.trim();
 
@@ -1012,7 +1033,9 @@ async function salvarVeiculoTerceiro(){
     const dados = {
         placa,
         renavam: renavam || null,
+        uf,
         proprietario_nome: proprietarioNome,
+        proprietario_documento: proprietarioDocumento || null,
         proprietario_email: emails.join('; '),
         observacoes: observacoes || null,
         situacao
