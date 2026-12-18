@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+
+<head>
+
+    <meta charset="UTF-8">
+
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+
+    <title>Sistema - Multas de Terceiros</title>
+
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css" rel="stylesheet">
+
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css" rel="stylesheet">
+
+    <link rel="stylesheet" href="style.css?v=2">
+
+</head>
+
+<body>
+
+<div id="loginBox" class="login-wrapper d-flex justify-content-center align-items-center">
+
+    <div class="login-card shadow-lg">
+
+        <div class="login-icon">
+            <i class="bi bi-car-front-fill"></i>
+        </div>
+
+        <h3 class="login-title">Sistema Alugar</h3>
+        <p class="login-subtitle">Entre com seus dados para continuar</p>
+
+        <div class="mb-3">
+            <label class="form-label small text-muted mb-1">Usuário</label>
+            <div class="input-group">
+                <span class="input-group-text"><i class="bi bi-person"></i></span>
+                <input id="loginUsuario" type="text" class="form-control" placeholder="Seu usuário">
+            </div>
+        </div>
+
+        <div class="mb-4">
+            <label class="form-label small text-muted mb-1">Senha</label>
+            <div class="input-group">
+                <span class="input-group-text"><i class="bi bi-lock"></i></span>
+                <input id="loginSenha" type="password" class="form-control" placeholder="Sua senha" onkeydown="if(event.key==='Enter'){login()}">
+            </div>
+        </div>
+
+        <button class="btn btn-primary w-100 login-btn" onclick="login()">
+            Entrar
+        </button>
+
+    </div>
+
+</div>
+
+<div id="dashboard" class="d-none">
+
+    <div class="d-flex flex-column flex-md-row">
+
+    <nav class="navbar navbar-dark bg-dark d-md-none">
+        <div class="container-fluid">
+            <button class="btn btn-outline-light btn-sm" type="button" data-bs-toggle="offcanvas" data-bs-target="#sidebarMenu" aria-controls="sidebarMenu">
+                &#9776; Menu
+            </button>
+            <span class="navbar-brand mb-0 h6 text-white ms-2">Sistema</span>
+        </div>
+    </nav>
+
+    <div class="offcanvas-md offcanvas-start bg-dark text-white sidebar" tabindex="-1" id="sidebarMenu">
+
+        <div class="offcanvas-header d-md-none">
+            <h5 class="offcanvas-title text-white">Menu</h5>
+            <button type="button" class="btn-close btn-close-white" data-bs-dismiss="offcanvas" data-bs-target="#sidebarMenu"></button>
+        </div>
+
+        <div class="offcanvas-body d-md-flex flex-column p-0">
+
+            <div class="sidebar-titulo d-none d-md-flex justify-content-between align-items-center">
+                <span>Menu</span>
+                <button type="button" class="btn-colapsar-menu" onclick="alternarMenu()" title="Esconder menu">&#9664;</button>
+            </div>
+
+            <a href="index.html" class="sidebar-link" data-rotina="dashboard">Dashboard</a>
+
+            <a class="sidebar-link sidebar-group-toggle d-flex justify-content-between align-items-center" data-bs-toggle="collapse" href="#menuCadastros" role="button" aria-expanded="true" aria-controls="menuCadastros">
+                <span>Cadastros</span>
+                <span class="menu-caret">&#9662;</span>
+            </a>
+            <div class="collapse show" id="menuCadastros">
+                <a href="atividades.html" class="sidebar-link sidebar-sublink" data-rotina="atividades">Atividades</a>
+                <a href="clientes.html" class="sidebar-link sidebar-sublink" data-rotina="clientes">Clientes</a>
+                <a href="condutor.html" class="sidebar-link sidebar-sublink" data-rotina="condutor">Condutor</a>
+                <a href="fornecedor.html" class="sidebar-link sidebar-sublink" data-rotina="fornecedor">Fornecedor</a>
+                <a href="veiculos.html" class="sidebar-link sidebar-sublink" data-rotina="veiculos">Veículos</a>
+                <a href="historico-manutencoes.html" class="sidebar-link sidebar-sublink" data-rotina="historico_manutencoes">Histórico dos Veículos</a>
+                <a href="multas.html" class="sidebar-link sidebar-sublink" data-rotina="multas">Multas</a>
+                <a href="multas-terceiros.html" class="sidebar-link sidebar-sublink active" data-rotina="multas_terceiros">Multas - Carros de Terceiros</a>
+            </div>
+
+            <a href="manutencao.html" class="sidebar-link" data-rotina="manutencao">Manutenção</a>
+
+            <a class="sidebar-link sidebar-group-toggle d-flex justify-content-between align-items-center" data-bs-toggle="collapse" href="#menuRelatorios" role="button" aria-expanded="true" aria-controls="menuRelatorios">
+                <span>Relatórios</span>
+                <span class="menu-caret">&#9662;</span>
+            </a>
+            <div class="collapse show" id="menuRelatorios">
+                <a href="relatorio-inventario-veiculos.html" class="sidebar-link sidebar-sublink" data-rotina="relatorio_inventario_veiculos">Inventário de Veículos</a>
+                <a href="relatorio-veiculos.html" class="sidebar-link sidebar-sublink" data-rotina="relatorio_veiculos">Veículos</a>
+                <a href="relatorio-faturamento.html" class="sidebar-link sidebar-sublink" data-rotina="relatorio_faturamento">Faturamento</a>
+            </div>
+
+            <a class="sidebar-link sidebar-group-toggle d-flex justify-content-between align-items-center" data-bs-toggle="collapse" href="#menuFinanceiro" role="button" aria-expanded="true" aria-controls="menuFinanceiro">
+                <span>Financeiro</span>
+                <span class="menu-caret">&#9662;</span>
+            </a>
+            <div class="collapse show" id="menuFinanceiro">
+                <a href="faturamento.html" class="sidebar-link sidebar-sublink" data-rotina="faturamento">Faturamento</a>
+                <a href="conta-contabil.html" class="sidebar-link sidebar-sublink" data-rotina="conta_contabil">Conta Contábil</a>
+                <a href="contas-pagar.html" class="sidebar-link sidebar-sublink" data-rotina="contas_pagar">Contas a Pagar</a>
+            </div>
+
+            <a class="sidebar-link sidebar-group-toggle d-flex justify-content-between align-items-center" data-bs-toggle="collapse" href="#menuAdministracao" role="button" aria-expanded="true" aria-controls="menuAdministracao">
+                <span>Administração</span>
+                <span class="menu-caret">&#9662;</span>
+            </a>
+            <div class="collapse show" id="menuAdministracao">
+                <a href="usuarios.html" class="sidebar-link sidebar-sublink" data-admin-only="sim">Usuários</a>
+                <a href="permissoes.html" class="sidebar-link sidebar-sublink" data-admin-only="sim">Permissões</a>
+            </div>
+
+        </div>
+
+    </div>
+
+    <button type="button" id="btnExpandirMenu" class="btn btn-dark btn-sm sidebar-expand-btn" onclick="alternarMenu()" title="Mostrar menu">&#9654;</button>
+
+    <div class="flex-grow-1 p-3 p-md-4">
+
+        <div class="card shadow">
+
+            <div class="card-header bg-primary text-white d-flex flex-wrap justify-content-between align-items-center gap-2">
+
+                <h3 class="mb-0 h4">Multas - Carros de Terceiros</h3>
+
+                <div class="d-flex flex-wrap gap-2">
+                    <button class="btn btn-light btn-sm" onclick="abrirCadastroVeiculosTerceiros()" title="Cadastrar, editar ou excluir veículos de terceiros">
+                        <i class="bi bi-person-badge"></i> Cadastrar veículo de terceiro
+                    </button>
+
+                    <button class="btn btn-outline-light btn-sm" onclick="logout()">Sair</button>
+                </div>
+
+            </div>
+
+            <div class="card-body">
+
+                <div class="row g-2 mb-3">
+
+                    <div class="col-12 col-sm-6 col-md-3">
+                        <label class="form-label mb-0 small text-muted">Veículo (Placa)</label>
+                        <select id="veiculoId" class="form-select" title="Veículo de terceiro (placa) relacionado a esta multa">
+                            <option value="" selected disabled>Selecione o veículo</option>
+                        </select>
+                    </div>
+
+                    <div class="col-12 col-sm-6 col-md-3">
+                        <label class="form-label mb-0 small text-muted">Infração</label>
+                        <input id="infracao" class="form-control" placeholder="Código/descrição da infração" title="Infração">
+                    </div>
+
+                    <div class="col-12 col-sm-6 col-md-2">
+                        <label class="form-label mb-0 small text-muted">Valor</label>
+                        <input id="valor" type="number" step="0.01" min="0" class="form-control" placeholder="0,00" title="Valor da multa">
+                    </div>
+
+                    <div class="col-12 col-sm-6 col-md-2">
+                        <label class="form-label mb-0 small text-muted">Data da Infração</label>
+                        <input id="dataInfracao" type="date" class="form-control" title="Data da infração">
+                    </div>
+
+                    <div class="col-12 col-sm-6 col-md-2">
+                        <label class="form-label mb-0 small text-muted">Data Limite p/ Defesa</label>
+                        <input id="dataLimiteDefesa" type="date" class="form-control" title="Data limite para defesa">
+                    </div>
+
+                    <div class="col-12 col-sm-6 col-md-2">
+                        <label class="form-label mb-0 small text-muted">Data Email</label>
+                        <input id="dataEmail" type="date" class="form-control" title="Data do e-mail de notificação">
+                    </div>
+
+                    <div class="col-12 col-sm-6 col-md-2">
+                        <label class="form-label mb-0 small text-muted">Indicada</label>
+                        <select id="indicada" class="form-select" title="Motorista indicado para a infração">
+                            <option value="">(não informado)</option>
+                            <option value="SIM">SIM</option>
+                            <option value="NÃO">NÃO</option>
+                            <option value="RECORREU">RECORREU</option>
+                        </select>
+                    </div>
+
+                    <div class="col-12 col-sm-6 col-md-2">
+                        <label class="form-label mb-0 small text-muted">Registro Pg Detran</label>
+                        <select id="registroPgDetran" class="form-select" title="Registro do pagamento no Detran" onchange="alternarDataAgendamentoDetran()">
+                            <option value="">(não informado)</option>
+                            <option value="PAGO">PAGO</option>
+                            <option value="AGENDADO">AGENDADO</option>
+                            <option value="AGUARDANDO">AGUARDANDO</option>
+                        </select>
+                    </div>
+
+                    <div class="col-12 col-sm-6 col-md-2 d-none" id="colDataAgendamentoDetran">
+                        <label class="form-label mb-0 small text-muted">Data do Agendamento</label>
+                        <input id="dataAgendamentoDetran" type="date" class="form-control" title="Data do agendamento do pagamento no Detran (obrigatória quando Registro Pg Detran = AGENDADO)">
+                    </div>
+
+                    <div class="col-12 col-sm-6 col-md-2">
+                        <label class="form-label mb-0 small text-muted">Cobrança de Terceiro</label>
+                        <input id="cobrancaTerceiro" class="form-control" placeholder="Ex: B1, B1 + B2" title="Cobrança de terceiro">
+                    </div>
+
+                    <div class="col-12">
+                        <label class="form-label mb-0 small text-muted">Observação</label>
+                        <input id="observacao" class="form-control" placeholder="Observação">
+                    </div>
+
+                </div>
+
+                <div class="d-flex gap-2 flex-wrap">
+                    <button id="btnSalvar" class="btn btn-success botao-salvar" onclick="salvar()">
+                        Salvar
+                    </button>
+
+                    <button id="btnCancelar" class="btn btn-secondary botao-salvar d-none" onclick="cancelarEdicao()">
+                        Cancelar
+                    </button>
+                </div>
+
+                <hr>
+
+                <div class="row g-2 mb-3 align-items-end">
+
+                    <div class="col-12 col-sm-6 col-md-3">
+                        <label class="form-label mb-0 small text-muted">Filtrar por Placa</label>
+                        <select id="filtroPlaca" class="form-select" title="Filtrar a lista abaixo por placa do veículo" onchange="filtrarPorPlaca()">
+                            <option value="">(Todas as placas)</option>
+                        </select>
+                    </div>
+
+                    <div class="col-12 col-sm-6 col-md-3">
+                        <label class="form-label mb-0 small text-muted">Renavam</label>
+                        <input id="renavamFiltro" class="form-control" placeholder="Renavam" title="Renavam do veículo filtrado" readonly>
+                    </div>
+
+                    <div class="col-12 col-md-6 d-flex flex-wrap gap-2">
+                        <button id="btnReq_infracao" class="btn btn-outline-secondary" onclick="abrirRequerimento('infracao')" disabled title="Requerimento Infração: filtre uma placa primeiro">
+                            <i class="bi bi-file-earmark-text"></i> Requerimento Infração
+                        </button>
+                        <button id="btnReq_dnit" class="btn btn-outline-secondary" onclick="abrirRequerimento('dnit')" disabled title="Requerimento Infração DNIT: filtre uma placa primeiro">
+                            <i class="bi bi-file-earmark-text"></i> Requerimento Infração DNIT
+                        </button>
+                    </div>
+
+                </div>
+
+                <!-- Seleção única por linha (checkbox no início de cada linha /
+                     cabeçalho "selecionarTodosMultas"), usada por dois recursos:
+                     - Cobrança de Terceiros: gera um relatório à parte com o valor
+                       final da cobrança e, ao confirmar, registra a data de hoje na
+                       coluna "Cobrança Terceiro" de cada uma (some ao texto que já
+                       houver ali - não apaga nada). Só aceita multas com Indicada
+                       SIM ou NÃO - se alguma outra estiver marcada, a geração do
+                       relatório é bloqueada com um aviso (ver gerarRelatorioCobranca).
+                     - Confirmação de recebimento de e-mail por WhatsApp: sem
+                       nenhuma restrição de Indicada. Abre o WhatsApp com a mensagem
+                       já preenchida e, confirmado o envio, grava a data de hoje na
+                       coluna "Data Email" de cada uma. -->
+                <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+
+                    <button id="btnGerarRelatorioCobranca" class="btn btn-primary" onclick="gerarRelatorioCobranca()" disabled title="Gera um relatório, em aba separada, com as multas marcadas abaixo (só aceita Indicada SIM ou NÃO)">
+                        <i class="bi bi-receipt"></i> Gerar relatório de cobrança
+                    </button>
+
+                    <button id="btnConfirmarCobranca" class="btn btn-success" onclick="confirmarCobranca()" disabled title="Registra a data de hoje na coluna Cobrança Terceiro das multas do relatório gerado (habilita depois de gerar o relatório)">
+                        <i class="bi bi-check2-circle"></i> Confirmar
+                    </button>
+
+                    <button id="btnWhatsappConfirmacao" class="btn text-white" style="background-color:#25D366;" onclick="confirmarRecebimentoWhatsapp()" disabled title="Abre o WhatsApp com a mensagem de confirmação de recebimento das multas marcadas abaixo">
+                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="currentColor" style="vertical-align:-2px;margin-right:4px;"><path d="M13.601 2.326A7.854 7.854 0 0 0 7.994 0C3.627 0 .068 3.558.064 7.926c0 1.399.366 2.76 1.057 3.965L0 16l4.204-1.102a7.933 7.933 0 0 0 3.79.965h.004c4.368 0 7.926-3.558 7.93-7.93A7.898 7.898 0 0 0 13.6 2.326zM7.994 14.521a6.573 6.573 0 0 1-3.356-.92l-.24-.144-2.494.654.666-2.433-.156-.251a6.56 6.56 0 0 1-1.007-3.505c0-3.626 2.957-6.584 6.591-6.584a6.56 6.56 0 0 1 4.66 1.931 6.557 6.557 0 0 1 1.928 4.66c-.004 3.639-2.961 6.592-6.592 6.592zm3.615-4.934c-.197-.099-1.17-.578-1.353-.646-.182-.065-.315-.099-.445.099-.133.197-.513.646-.627.775-.114.133-.233.148-.43.05-.197-.1-.836-.308-1.592-.985-.59-.525-.985-1.175-1.103-1.372-.114-.198-.011-.304.088-.403.087-.088.197-.232.296-.346.1-.114.133-.198.198-.33.065-.134.034-.248-.015-.347-.05-.099-.445-1.076-.612-1.47-.16-.389-.323-.335-.445-.34-.114-.007-.247-.007-.38-.007a.729.729 0 0 0-.529.247c-.182.198-.691.677-.691 1.654 0 .977.71 1.916.81 2.049.098.133 1.394 2.132 3.383 2.992.47.205.84.326 1.129.418.475.152.904.129 1.246.08.38-.058 1.171-.48 1.336-.943.164-.464.164-.86.114-.943-.049-.084-.182-.133-.38-.232z"/></svg>Confirmar recebimento (WhatsApp)
+                    </button>
+
+                    <button id="btnEnviarMultasEmail" class="btn btn-outline-primary" onclick="enviarMultasSelecionadasPorEmail()" disabled title="Envia as multas marcadas (do mesmo proprietário) num único e-mail, com todos os documentos anexados">
+                        <i class="bi bi-envelope-paper"></i> ENVIAR MULTAS POR E-MAIL
+                    </button>
+
+                    <button id="btnLimparSelecaoCobranca" class="btn btn-outline-secondary btn-sm d-none" onclick="limparSelecaoCobranca()">
+                        Limpar seleção
+                    </button>
+
+                    <span id="contadorSelecaoCobranca" class="text-muted small"></span>
+
+                    <button id="btnConectarGoogle" class="btn btn-sm btn-outline-secondary ms-auto" onclick="conectarGoogle()" title="Login na conta alugarveiculos@gmail.com (necessário para anexar/ver PDFs e enviar e-mails)">
+                        <i class="bi bi-google"></i> Conectar Google
+                    </button>
+
+                </div>
+
+                <div class="table-responsive">
+
+                    <table class="table table-striped mb-0">
+
+                        <thead>
+
+                            <tr>
+
+                                <th>
+                                    <input type="checkbox" id="selecionarTodosMultas" class="form-check-input" title="Selecionar todas as multas visíveis (para o relatório de cobrança de terceiros e/ou confirmação por WhatsApp)" onchange="selecionarTodosVisiveis(this.checked)">
+                                </th>
+                                <th>ID</th>
+                                <th>Veículo</th>
+                                <th>Infração</th>
+                                <th>Valor</th>
+                                <th>Data Infração</th>
+                                <th title="Data limite oficial para defesa / indicação do condutor (base do prazo do e-mail)">Data Limite Defesa</th>
+                                <th>Data Email</th>
+                                <th>Indicada</th>
+                                <th>Registro Pg Detran</th>
+                                <th>Cobrança Terceiro</th>
+                                <th>Observação</th>
+                                <th>Ações</th>
+
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="lista"></tbody>
+
+                    </table>
+
+                </div>
+
+            </div>
+
+        </div>
+
+    </div>
+
+    </div>
+
+</div>
+
+<div id="statusBar" class="status-bar d-none no-print">
+    Usuário logado: <strong id="statusBarUsuario"></strong>
+</div>
+
+<script>
+// Decide login/dashboard IMEDIATAMENTE, sem esperar os scripts externos
+// (Supabase/Bootstrap) carregarem da CDN - evita o "flash" do formulário
+// de login ao trocar de aba/página. Ver index.html para o comentário completo.
+(function(){
+    var logado = localStorage.getItem('logado') === 'sim';
+    document.getElementById('loginBox').classList.toggle('d-none', logado);
+    document.getElementById('dashboard').classList.toggle('d-none', !logado);
+
+    var colapsado = localStorage.getItem('menuColapsado') === 'sim';
+    var sidebar = document.getElementById('sidebarMenu');
+    var btnExpandir = document.getElementById('btnExpandirMenu');
+    if(sidebar){ sidebar.classList.toggle('colapsado', colapsado); }
+    if(btnExpandir){ btnExpandir.classList.toggle('mostrar', colapsado); }
+})();
+</script>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/js/bootstrap.bundle.min.js"></script>
+
+<script src="auth.js?v=3"></script>
+
+<script src="multas-terceiros.js?v=1"></script>
+
+<script src="multas-terceiros-email.js?v=1"></script>
+
+<script src="multas-terceiros-requerimentos.js?v=1"></script>
+
+<script src="multas-terceiros-codigo-barras.js?v=1"></script>
+
+<script src="multas-terceiros-boleto.js?v=1"></script>
+
+<script src="multas-terceiros-detran.js?v=1"></script>
+
+<script src="multas-terceiros-alerta-pagamento.js?v=1"></script>
+
+</body>
+
+</html>
