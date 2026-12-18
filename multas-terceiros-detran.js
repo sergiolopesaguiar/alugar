@@ -39,6 +39,15 @@ const DETRAN_SUFIXO_ASSUNTO_DNIT = 'Preencher e assinar pelo GOV';
 // com Renavam entram na consulta "todos".
 const DETRAN_PLACAS_LIBERADAS = null;
 
+// Pausa a cada N placas numa consulta da frota (geral = true), pra reduzir a
+// chance do DETRAN limitar/bloquear consultas seguidas demais - pedido do
+// Sérgio 2026-12-18, depois de uma consulta real esbarrar nisso (9 placas
+// seguidas com "o DETRAN não respondeu em 2 minutos" depois de só ~38
+// consultas bem-sucedidas). Não é uma garantia (não há como saber o limite
+// real do portal), só reduz o ritmo de pedidos seguidos.
+const DETRAN_TAMANHO_LOTE = 25;
+const DETRAN_PAUSA_ENTRE_LOTES_MS = 45000;
+
 // Chaves em localStorage PRÓPRIAS desta aba (prefixo "Terceiros"), para nunca
 // se misturar com o progresso/relatório da consulta DETRAN da frota própria
 // (multas-detran.js, chaves alugarDetranProgresso/alugarDetranUltima*).
@@ -135,7 +144,14 @@ function detranPlanejar(veiculoId, multas, dados){
         pagasOuAgendadas: [],   // {multa, debito, situacao}
         semBoleto: [],          // {multa|inf, debito} débito sem linha digitável
         outroVeiculo: [],       // {multa, inf} auto cadastrado em outro veículo
-        debitosSemMulta: []     // débitos que não são de nenhuma infração (IPVA, licenciamento...)
+        debitosSemMulta: [],    // débitos que não são de nenhuma infração (IPVA, licenciamento...)
+        paraVerificarPdfAuto: []// {multa, inf} infrações já cadastradas (não pagas/agendadas) encontradas
+                                // de novo no DETRAN - candidatas a rebaixar o PDF da infração se ainda
+                                // não tiver o anexo tipo "auto" (ver detranMultaTemPdfAutoAnexado).
+                                // Pedido do Sérgio 2026-12-18, depois de uma consulta ser interrompida
+                                // (limite de consultas do DETRAN) antes do passo de anexar: os PDFs já
+                                // baixados na memória da aba se perderam e a infração ficou sem anexo,
+                                // sem nenhuma forma de tentar de novo numa consulta futura da mesma placa.
     };
 
     const vistos = new Set();
@@ -167,6 +183,11 @@ function detranPlanejar(veiculoId, multas, dados){
         if(Number(multa.veiculo_id) !== Number(veiculoId)){
             plano.outroVeiculo.push({multa, inf});
             return;
+        }
+        // Candidata a rebaixar o PDF (independe de ter débito/boleto - conta
+        // só a infração em si), desde que não esteja paga/agendada.
+        if(!['pago', 'agendado'].includes(detranSituacaoPg(multa.registro_pg_detran))){
+            plano.paraVerificarPdfAuto.push({multa, inf});
         }
         if(!debito) return;
         const situacao = detranSituacaoPg(multa.registro_pg_detran);
@@ -357,6 +378,11 @@ function detranProgressoSalvar(){
             anexado: !!b.anexado,
             pdfErro: b.pdfErro || (!b.anexado && !b.pdf ? 'boleto ainda não anexado' : null)
         }));
+        const pdfsAuto = (x.pdfsAuto || []).map(p => ({
+            multaId: p.multaId, placa: p.placa, numeroAuto: p.numeroAuto,
+            anexado: !!p.anexado,
+            pdfErro: p.pdfErro || (!p.anexado && !p.pdf ? 'PDF da infração já cadastrada ainda não anexado' : null)
+        }));
         const dados = {
             versao: 1,
             iniciado: x.iniciadoEm || new Date().toISOString(),
@@ -366,6 +392,7 @@ function detranProgressoSalvar(){
             resumo: x.resumo,
             novas,
             boletos,
+            pdfsAuto,
             log: (x.log || []).slice(-80)
         };
         localStorage.setItem(DETRAN_PROGRESSO_CHAVE, JSON.stringify(dados));
@@ -789,6 +816,7 @@ function detranLimparTimers(){
     clearTimeout(x.timerAviso);
     clearTimeout(x.timerVeiculo);
     clearTimeout(x.timerPdfs);
+    clearTimeout(x.timerLote);
 }
 
 // Manda o pedido do veículo atual até a ponte responder (ack). Também volta
@@ -865,6 +893,129 @@ async function detranReceber(d){
     }
 }
 
+// ====================================================================== anexar a cada placa (não só no fim da fila)
+// Pedido do Sérgio 2026-12-18: o PDF da infração e o boleto já baixados
+// (ficam só na memória da aba) viravam pendência de anexar manualmente se a
+// consulta fosse interrompida (ex.: limite de consultas do DETRAN) antes do
+// passo de anexar, que só acontecia no fim de toda a fila. Agora, sempre que
+// já existir um token do Google válido (sem precisar abrir popup de login no
+// meio da consulta - só funciona como resposta direta a um clique), cada PDF/
+// boleto é enviado ao Drive e vinculado na multa assim que a placa dele é
+// concluída, placa por placa - o que já foi processado fica salvo de
+// verdade, não só na memória do navegador.
+
+// Pede (sem esperar) o token do Google logo no clique de "Consultar DETRAN" /
+// "Continuar consulta" - é a única chance de abrir o popup de login sem o
+// Chrome bloquear. Se já houver um token válido, ou se o Google não estiver
+// configurado, não faz nada. Falhas aqui não atrapalham a consulta: o fluxo
+// de sempre (perguntar no fim, botão "Conectar Google e anexar os PDFs")
+// continua funcionando normalmente.
+function detranPedirGoogleJaNoClique(){
+    try {
+        if(typeof googleConfigurado !== 'function' || !googleConfigurado()) return;
+        if(typeof googleToken !== 'undefined' && googleToken && googleToken.expira_em > Date.now() + 60000) return;
+        if(typeof obterTokenGoogle === 'function') obterTokenGoogle().catch(() => {});
+    } catch(e){}
+}
+
+// Núcleo do anexo: envia ao Drive e grava em multas_terceiros_anexos tudo que
+// estiver pendente agora (x.novas, x.pdfsAuto e x.boletos). Assume que já
+// existe um token Google válido - quem chama é quem decide se pode rodar.
+// Só recarrega a lista de anexos/e-mails (consulta + redesenho) se algo foi
+// de fato anexado nesta passada - evita um recarregamento completo a cada
+// placa quando não há nada novo para anexar ainda (o normal na maior parte
+// das placas, já que PDF/boleto só existem quando há infração nova ou
+// backfill).
+async function detranAnexarPendentesNucleo(x){
+    let algoAnexado = false;
+    for(const n of x.novas.filter(n => n.id && n.pdf && !n.anexado)){
+        try {
+            const {data: ja} = await supabaseClient.from('multas_terceiros_anexos').select('id').eq('multa_id', n.id).eq('tipo', 'auto');
+            if((ja || []).length){ n.anexado = true; continue; }
+            const multa = multaPorId(n.id) || {id: n.id, numero_auto: n.registro.numero_auto, veiculos_terceiros: {placa: n.placa}};
+            const up = await driveEnviarPdf(n.pdf, nomeNoDrive(multa, 'auto', n.pdf.name));
+            const {error} = await supabaseClient.from('multas_terceiros_anexos').insert({
+                multa_id: n.id, tipo: 'auto', nome_arquivo: n.pdf.name, tamanho: n.pdf.size,
+                drive_file_id: up.id, usuario: localStorage.getItem('usuarioLogado') || null
+            });
+            if(error){
+                try { await driveLixeira(up.id); } catch(e){}
+                throw new Error(error.message);
+            }
+            n.anexado = true;
+            algoAnexado = true;
+            x.resumo.anexos++;
+            detranLog(`${meEsc(n.placa)} / ${meEsc(n.registro.numero_auto)}: PDF anexado no clipe da multa #${n.id}.`, 'text-success');
+            detranProgressoSalvar();
+        } catch(e){
+            n.pdfErro = e.message;
+            detranPendencia(`${meEsc(n.placa)} / ${meEsc(n.registro.numero_auto)}: PDF não anexado (${meEsc(e.message)}). Anexe manualmente pelo clipe.`);
+        }
+    }
+    for(const p of (x.pdfsAuto || []).filter(p => p.pdf && !p.anexado)){
+        try {
+            const {data: ja} = await supabaseClient.from('multas_terceiros_anexos').select('id').eq('multa_id', p.multaId).eq('tipo', 'auto');
+            if((ja || []).length){ p.anexado = true; continue; }
+            const multa = multaPorId(p.multaId) || {id: p.multaId, numero_auto: p.numeroAuto, veiculos_terceiros: {placa: p.placa}};
+            const up = await driveEnviarPdf(p.pdf, nomeNoDrive(multa, 'auto', p.pdf.name));
+            const {error} = await supabaseClient.from('multas_terceiros_anexos').insert({
+                multa_id: p.multaId, tipo: 'auto', nome_arquivo: p.pdf.name, tamanho: p.pdf.size,
+                drive_file_id: up.id, usuario: localStorage.getItem('usuarioLogado') || null
+            });
+            if(error){
+                try { await driveLixeira(up.id); } catch(e){}
+                throw new Error(error.message);
+            }
+            p.anexado = true;
+            algoAnexado = true;
+            x.resumo.anexos++;
+            detranLog(`${meEsc(p.placa)} / ${meEsc(p.numeroAuto)}: PDF da infração já cadastrada anexado no clipe da multa #${p.multaId}.`, 'text-success');
+            detranProgressoSalvar();
+        } catch(e){
+            p.pdfErro = e.message;
+            detranPendencia(`${meEsc(p.placa)} / ${meEsc(p.numeroAuto)}: PDF não anexado (${meEsc(e.message)}). Anexe manualmente pelo clipe.`);
+        }
+    }
+    for(const b of (x.boletos || []).filter(b => b.pdf && !b.anexado)){
+        try {
+            const multa = multaPorId(b.multaId) || {id: b.multaId, numero_auto: b.numeroAuto, veiculos_terceiros: {placa: b.placa}};
+            await anexarOuSubstituirBoleto(multa, b.pdf);
+            b.anexado = true;
+            algoAnexado = true;
+            x.resumo.anexos++;
+            detranLog(`${meEsc(b.placa)} / ${meEsc(b.numeroAuto)}: boleto anexado no ícone de boleto da multa #${b.multaId}.`, 'text-success');
+            detranProgressoSalvar();
+        } catch(e){
+            b.pdfErro = e.message;
+            detranPendencia(`${meEsc(b.placa)} / ${meEsc(b.numeroAuto)}: boleto não anexado (${meEsc(e.message)}). Anexe manualmente pelo ícone de boleto.`);
+        }
+    }
+    if(algoAnexado) await recarregarAnexosEmails();
+}
+
+// Encadeia as chamadas (nunca roda duas ao mesmo tempo sobre o mesmo x) -
+// importante porque o anexo por placa roda em paralelo com a consulta da
+// próxima placa, e o anexo final (fim da fila/Parar) precisa esperar
+// qualquer anexo por placa que ainda esteja em andamento, em vez de rodar
+// por cima e achar que não há nada pendente.
+function detranAnexarPendentes(x){
+    const anterior = x.anexoPromise || Promise.resolve();
+    const atual = anterior.then(() => detranAnexarPendentesNucleo(x)).catch(() => {});
+    x.anexoPromise = atual;
+    return atual.finally(() => { if(x.anexoPromise === atual) x.anexoPromise = null; });
+}
+
+// Chamado a cada placa concluída (de detranProximoVeiculo). Só roda se já
+// houver um token Google válido agora - nunca pede login no meio da
+// consulta (evita popup bloqueado). Sem token válido, os PDFs/boletos desta
+// placa ficam como sempre funcionou: pendentes para o anexo do fim da fila
+// (ou para "Conectar Google e anexar os PDFs").
+function detranAnexarAgoraSePossivel(){
+    const x = detranExec;
+    if(!x || !(typeof googleToken !== 'undefined' && googleToken && googleToken.expira_em > Date.now() + 60000)) return;
+    detranAnexarPendentes(x).then(() => { if(detranExec === x) detranDesenhar(); });
+}
+
 // Clique no botão "Consultar DETRAN".
 function consultarDetran(){
 
@@ -894,12 +1045,13 @@ function consultarDetran(){
         return;
     }
 
+    detranPedirGoogleJaNoClique();
     detranLimparTimers();
 
     const base = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
     detranExec = {
         base, id: base + '-0', fila, filaOriginal: fila, atual: 0, janela, ack: false, fase: 'consultando',
-        log: [], novas: [], boletos: [], boletosDaPlacaAtual: [], aviso: null, porVeiculo: {}, parado: false, geral: !placa, iniciadoEm: new Date().toISOString(),
+        log: [], novas: [], boletos: [], pdfsAuto: [], anexoPromise: null, boletosDaPlacaAtual: [], pdfsAutoDaPlacaAtual: [], aviso: null, porVeiculo: {}, parado: false, geral: !placa, iniciadoEm: new Date().toISOString(),
         resumo: {encontradas: 0, boletos: 0, novas: 0, codigos: 0, anexos: 0, emails: 0, pendencias: [], em: null}
     };
     if(fora){
@@ -945,6 +1097,7 @@ function detranContinuarConsulta(){
     if(pendentes.length){
         janela = window.open(DETRAN_URL_CONSULTA, 'alugarDetranTerceiros');
         if(!janela){ alert('O Chrome bloqueou a aba do DETRAN. Permita pop-ups para este site e tente de novo.'); return; }
+        detranPedirGoogleJaNoClique();
     }
 
     const base = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -952,7 +1105,9 @@ function detranContinuarConsulta(){
         base, id: base + '-0', fila: pendentes, filaOriginal: prog.fila, atual: 0, janela, ack: false,
         fase: pendentes.length ? 'consultando' : 'fim',
         log: prog.log || [], novas: (prog.novas || []).map(n => Object.assign({}, n)),
-        boletos: (prog.boletos || []).map(b => Object.assign({}, b)), boletosDaPlacaAtual: [], aviso: null,
+        boletos: (prog.boletos || []).map(b => Object.assign({}, b)),
+        pdfsAuto: (prog.pdfsAuto || []).map(p => Object.assign({}, p)),
+        anexoPromise: null, boletosDaPlacaAtual: [], pdfsAutoDaPlacaAtual: [], aviso: null,
         porVeiculo: Object.assign({}, porVeiculo), parado: false, geral: true,
         iniciadoEm: prog.iniciado || new Date().toISOString(),
         resumo: Object.assign({pendencias: []}, prog.resumo || {})
@@ -966,6 +1121,9 @@ function detranContinuarConsulta(){
     });
     detranExec.boletos.filter(b => !b.anexado && b.pdfErro).forEach(b => {
         detranPendencia(`${meEsc(b.placa)} / ${meEsc(b.numeroAuto)}: boleto não anexado automaticamente (a consulta foi interrompida antes) - anexe manualmente pelo ícone de boleto.`);
+    });
+    detranExec.pdfsAuto.filter(p => !p.anexado && p.pdfErro).forEach(p => {
+        detranPendencia(`${meEsc(p.placa)} / ${meEsc(p.numeroAuto)}: PDF da infração já cadastrada não anexado automaticamente (a consulta foi interrompida antes) - anexe manualmente pelo clipe.`);
     });
 
     mostrarModal(detranModal());
@@ -1014,9 +1172,24 @@ function detranVeiculoComErro(texto){
 function detranProximoVeiculo(){
     const x = detranExec;
     detranLimparTimers();
+    detranAnexarAgoraSePossivel();   // roda em paralelo com a próxima placa (não espera)
     detranProgressoSalvar();
     if(!x.parado && x.atual + 1 < x.fila.length){
         x.atual++;
+        // Pausa a cada DETRAN_TAMANHO_LOTE placas (só na consulta "todos" -
+        // geral), pra não martelar o DETRAN sem parar.
+        if(x.geral && DETRAN_TAMANHO_LOTE > 0 && x.atual % DETRAN_TAMANHO_LOTE === 0){
+            x.fase = 'pausado-lote';
+            const seg = Math.round(DETRAN_PAUSA_ENTRE_LOTES_MS / 1000);
+            detranLog(`Pausa de ${seg}s a cada ${DETRAN_TAMANHO_LOTE} placas (reduz o risco do DETRAN limitar consultas seguidas)...`, 'text-muted');
+            detranDesenhar();
+            x.timerLote = setTimeout(() => {
+                if(x !== detranExec) return;
+                if(x.parado){ detranEnviar({tipo: 'encerrar'}); detranDepoisDaFrota(); return; }
+                detranIniciarVeiculo();
+            }, DETRAN_PAUSA_ENTRE_LOTES_MS);
+            return;
+        }
         detranIniciarVeiculo();
         return;
     }
@@ -1085,6 +1258,19 @@ async function detranProcessarDados(d){
         if(!detranMultaTemBoletoAnexado(p.multa.id)) detranEmpilharBoleto(p.multa.id, p.multa.numero_auto, p.debito);
     });
 
+    // Backfill: infração já cadastrada (achada de novo no DETRAN) mas ainda
+    // sem o PDF da infração anexado - normalmente porque uma consulta anterior
+    // foi interrompida antes do passo de anexar (2026-12-18).
+    const pdfsAutoDaPlaca = [];
+    plano.paraVerificarPdfAuto.forEach(p => {
+        if(!detranMultaTemPdfAutoAnexado(p.multa.id)){
+            pdfsAutoDaPlaca.push({multaId: p.multa.id, placa, numeroAuto: p.multa.numero_auto, pdf: null, pdfErro: null, anexado: false});
+        }
+    });
+    x.pdfsAuto = x.pdfsAuto || [];
+    x.pdfsAuto.push(...pdfsAutoDaPlaca);
+    x.pdfsAutoDaPlacaAtual = pdfsAutoDaPlaca;
+
     // 2) infrações novas
     const hoje = meDataLocalIso();
     const novasDaPlaca = [];
@@ -1123,14 +1309,18 @@ async function detranProcessarDados(d){
     // infração, ou o timeout dele) - não dá para passar por parâmetro.
     x.boletosDaPlacaAtual = boletosDaPlaca;
 
-    // 3) PDFs das novas desta placa (enquanto o dossiê dela está aberto)
-    if(novasDaPlaca.length === 0){
+    // 3) PDFs das novas desta placa (enquanto o dossiê dela está aberto) +
+    // backfill do PDF de infrações já cadastradas sem anexo (mesmo pedido
+    // "baixar" - a ponte não distingue nova de já existente, só baixa pelo
+    // número do auto).
+    const autosParaBaixar = novasDaPlaca.map(n => n.numeroAuto).concat(pdfsAutoDaPlaca.map(p => p.numeroAuto));
+    if(autosParaBaixar.length === 0){
         detranIniciarBoletosOuProximo();
         return;
     }
     x.fase = 'baixando';
-    detranLog(`${meEsc(placa)}: baixando ${novasDaPlaca.length} PDF(s) de infração...`);
-    detranEnviar({tipo: 'baixar', autos: novasDaPlaca.map(n => n.numeroAuto)});
+    detranLog(`${meEsc(placa)}: baixando ${autosParaBaixar.length} PDF(s) de infração${pdfsAutoDaPlaca.length ? ` (incl. ${pdfsAutoDaPlaca.length} já cadastrada(s) sem PDF)` : ''}...`);
+    detranEnviar({tipo: 'baixar', autos: autosParaBaixar});
     clearTimeout(x.timerPdfs);
     x.timerPdfs = setTimeout(() => {
         if(x !== detranExec || x.fase !== 'baixando') return;
@@ -1138,8 +1328,12 @@ async function detranProcessarDados(d){
             n.pdfErro = 'tempo esgotado';
             detranPendencia(`${meEsc(placa)} / ${meEsc(n.registro.numero_auto)}: o PDF não chegou do DETRAN (tempo esgotado). Anexe manualmente pelo clipe.`);
         });
+        pdfsAutoDaPlaca.filter(p => !p.pdf && !p.pdfErro).forEach(p => {
+            p.pdfErro = 'tempo esgotado';
+            detranPendencia(`${meEsc(placa)} / ${meEsc(p.numeroAuto)}: o PDF da infração já cadastrada não chegou do DETRAN (tempo esgotado). Anexe manualmente pelo clipe.`);
+        });
         detranIniciarBoletosOuProximo();
-    }, detranTimeoutPdfMs(novasDaPlaca.length));
+    }, detranTimeoutPdfMs(autosParaBaixar.length));
 }
 
 // Depois de resolvidas as infrações novas (cadastro + PDF do auto) da placa
@@ -1183,6 +1377,16 @@ function detranMultaTemBoletoAnexado(multaId){
     return lista.some(a => a.tipo === 'boleto');
 }
 
+// A multa já tem o PDF da infração (tipo "auto") anexado? (2026-12-18, mesmo
+// padrão de detranMultaTemBoletoAnexado - usado para rebaixar de novo o PDF de
+// uma infração que já estava cadastrada antes desta consulta, mas cuja
+// consulta anterior foi interrompida antes do anexo - ver detranPlanejar/
+// plano.paraVerificarPdfAuto.)
+function detranMultaTemPdfAutoAnexado(multaId){
+    const lista = (typeof anexosPorMulta !== 'undefined' && anexosPorMulta.get(multaId)) || [];
+    return lista.some(a => a.tipo === 'auto');
+}
+
 // Quanto esperar (ms) pelo(s) PDF(s) de uma placa antes de desistir e marcar
 // "tempo esgotado" (2026-12-17, depois de ver isso acontecer em produção com
 // autos que só existem no "Histórico de infrações" da ponte - esse caminho
@@ -1209,23 +1413,45 @@ async function detranInserirMulta(registro){
 function detranReceberPdf(d){
     const x = detranExec;
     const item = x.novas.find(n => n.id && detranNormAuto(n.numeroAuto) === detranNormAuto(d.numeroAuto));
-    if(!item) return;
+    if(item){
+        if(!d.ok || !d.buffer){
+            item.pdfErro = d.erro || 'PDF não encontrado';
+            detranPendencia(`${meEsc(item.placa)} / ${meEsc(item.registro.numero_auto)}: não foi possível baixar o PDF da infração no DETRAN (${meEsc(item.pdfErro)}). Anexe manualmente pelo clipe.`);
+            detranDesenhar();
+            return;
+        }
+        const cab = new Uint8Array(d.buffer.slice(0, 5));
+        if(!arquivoEhPdf(cab)){
+            item.pdfErro = 'o arquivo recebido não é PDF';
+            detranPendencia(`${meEsc(item.placa)} / ${meEsc(item.registro.numero_auto)}: o DETRAN não devolveu um PDF válido.`);
+            detranDesenhar();
+            return;
+        }
+        const nome = d.nome || `ait_${item.placa}_${detranNormAuto(d.numeroAuto)}.pdf`;
+        item.pdf = new File([d.buffer], nome, {type: 'application/pdf'});
+        detranLog(`${meEsc(item.placa)} / ${meEsc(item.registro.numero_auto)}: PDF recebido (${fmtTamanho(item.pdf.size)}).`);
+        return;
+    }
+    // Backfill: PDF de uma infração que já estava cadastrada (não é novidade
+    // desta consulta) - ver plano.paraVerificarPdfAuto / x.pdfsAutoDaPlacaAtual.
+    const existente = (x.pdfsAutoDaPlacaAtual || []).find(p => !p.pdf && !p.pdfErro && detranNormAuto(p.numeroAuto) === detranNormAuto(d.numeroAuto));
+    if(!existente) return;
     if(!d.ok || !d.buffer){
-        item.pdfErro = d.erro || 'PDF não encontrado';
-        detranPendencia(`${meEsc(item.placa)} / ${meEsc(item.registro.numero_auto)}: não foi possível baixar o PDF da infração no DETRAN (${meEsc(item.pdfErro)}). Anexe manualmente pelo clipe.`);
+        existente.pdfErro = d.erro || 'PDF não encontrado';
+        detranPendencia(`${meEsc(existente.placa)} / ${meEsc(existente.numeroAuto)}: não foi possível baixar o PDF da infração já cadastrada no DETRAN (${meEsc(existente.pdfErro)}). Anexe manualmente pelo clipe.`);
         detranDesenhar();
         return;
     }
-    const cab = new Uint8Array(d.buffer.slice(0, 5));
-    if(!arquivoEhPdf(cab)){
-        item.pdfErro = 'o arquivo recebido não é PDF';
-        detranPendencia(`${meEsc(item.placa)} / ${meEsc(item.registro.numero_auto)}: o DETRAN não devolveu um PDF válido.`);
+    const cab2 = new Uint8Array(d.buffer.slice(0, 5));
+    if(!arquivoEhPdf(cab2)){
+        existente.pdfErro = 'o arquivo recebido não é PDF';
+        detranPendencia(`${meEsc(existente.placa)} / ${meEsc(existente.numeroAuto)}: o DETRAN não devolveu um PDF válido.`);
         detranDesenhar();
         return;
     }
-    const nome = d.nome || `ait_${item.placa}_${detranNormAuto(d.numeroAuto)}.pdf`;
-    item.pdf = new File([d.buffer], nome, {type: 'application/pdf'});
-    detranLog(`${meEsc(item.placa)} / ${meEsc(item.registro.numero_auto)}: PDF recebido (${fmtTamanho(item.pdf.size)}).`);
+    const nome2 = d.nome || `ait_${existente.placa}_${detranNormAuto(d.numeroAuto)}.pdf`;
+    existente.pdf = new File([d.buffer], nome2, {type: 'application/pdf'});
+    detranLog(`${meEsc(existente.placa)} / ${meEsc(existente.numeroAuto)}: PDF da infração já cadastrada recebido (${fmtTamanho(existente.pdf.size)}).`);
 }
 
 function detranReceberBoleto(d){
@@ -1253,18 +1479,23 @@ function detranReceberBoleto(d){
 }
 
 // ====================================================================== depois de todas as placas
+// Com o anexo por placa (detranAnexarAgoraSePossivel, chamado a cada placa
+// concluída), quando chega aqui o normal é já estar tudo anexado - isto é
+// só a rede de segurança: pega o que sobrou (ex.: a última placa, ou toda a
+// consulta se nunca houve um token Google válido durante o percurso).
 async function detranDepoisDaFrota(){
     const x = detranExec;
     x.aviso = null;
     detranRegistrarResumo();
     const comPdf = x.novas.filter(n => n.id && n.pdf && !n.anexado);
+    const comPdfBackfill = (x.pdfsAuto || []).filter(p => p.pdf && !p.anexado);
     const comBoleto = (x.boletos || []).filter(b => b.pdf && !b.anexado);
-    const total = comPdf.length + comBoleto.length;
+    const total = comPdf.length + comPdfBackfill.length + comBoleto.length;
     if(total && googleToken && googleToken.expira_em > Date.now() + 60000){
         await detranAnexarPdfs();
     } else if(total){
         x.fase = 'aguardando-anexo';
-        const partes = [comPdf.length ? `${comPdf.length} PDF(s) de infração` : '', comBoleto.length ? `${comBoleto.length} boleto(s)` : ''].filter(Boolean).join(' e ');
+        const partes = [comPdf.length + comPdfBackfill.length ? `${comPdf.length + comPdfBackfill.length} PDF(s) de infração` : '', comBoleto.length ? `${comBoleto.length} boleto(s)` : ''].filter(Boolean).join(' e ');
         x.aviso = {tipo: 'info', html: `Consulta no DETRAN terminada. Para anexar ${partes} é preciso entrar na conta Google da Alugar (alugarveiculos@gmail.com). Clique no botão azul abaixo.`};
         detranDesenhar();
     } else {
@@ -1273,7 +1504,10 @@ async function detranDepoisDaFrota(){
 }
 
 // Anexa os PDFs (clipe) e os boletos (ícone de boleto) baixados - Drive +
-// multas_terceiros_anexos (tipos 'auto' e 'boleto').
+// multas_terceiros_anexos (tipos 'auto' e 'boleto'). Chamado no fim de toda a
+// fila (ou "Parar"), ou pelo botão azul "Conectar Google e anexar os PDFs" -
+// é a rede de segurança para o que o anexo por placa (detranAnexarAgoraSePossivel)
+// não conseguiu fazer sozinho (sem token Google válido durante a consulta).
 async function detranAnexarPdfs(){
     const x = detranExec;
     try {
@@ -1286,41 +1520,7 @@ async function detranAnexarPdfs(){
     x.fase = 'anexando';
     x.aviso = null;
     detranDesenhar();
-    for(const n of x.novas.filter(n => n.id && n.pdf && !n.anexado)){
-        try {
-            const {data: ja} = await supabaseClient.from('multas_terceiros_anexos').select('id').eq('multa_id', n.id).eq('tipo', 'auto');
-            if((ja || []).length){ n.anexado = true; continue; }
-            const multa = multaPorId(n.id) || {id: n.id, numero_auto: n.registro.numero_auto, veiculos_terceiros: {placa: n.placa}};
-            const up = await driveEnviarPdf(n.pdf, nomeNoDrive(multa, 'auto', n.pdf.name));
-            const {error} = await supabaseClient.from('multas_terceiros_anexos').insert({
-                multa_id: n.id, tipo: 'auto', nome_arquivo: n.pdf.name, tamanho: n.pdf.size,
-                drive_file_id: up.id, usuario: localStorage.getItem('usuarioLogado') || null
-            });
-            if(error){
-                try { await driveLixeira(up.id); } catch(e){}
-                throw new Error(error.message);
-            }
-            n.anexado = true;
-            x.resumo.anexos++;
-            detranLog(`${meEsc(n.placa)} / ${meEsc(n.registro.numero_auto)}: PDF anexado no clipe da multa #${n.id}.`, 'text-success');
-            detranProgressoSalvar();
-        } catch(e){
-            detranPendencia(`${meEsc(n.placa)} / ${meEsc(n.registro.numero_auto)}: PDF não anexado (${meEsc(e.message)}). Anexe manualmente pelo clipe.`);
-        }
-    }
-    for(const b of (x.boletos || []).filter(b => b.pdf && !b.anexado)){
-        try {
-            const multa = multaPorId(b.multaId) || {id: b.multaId, numero_auto: b.numeroAuto, veiculos_terceiros: {placa: b.placa}};
-            await anexarOuSubstituirBoleto(multa, b.pdf);
-            b.anexado = true;
-            x.resumo.anexos++;
-            detranLog(`${meEsc(b.placa)} / ${meEsc(b.numeroAuto)}: boleto anexado no ícone de boleto da multa #${b.multaId}.`, 'text-success');
-            detranProgressoSalvar();
-        } catch(e){
-            detranPendencia(`${meEsc(b.placa)} / ${meEsc(b.numeroAuto)}: boleto não anexado (${meEsc(e.message)}). Anexe manualmente pelo ícone de boleto.`);
-        }
-    }
-    await recarregarAnexosEmails();
+    await detranAnexarPendentes(x);
     detranPassarParaEmails();
 }
 
