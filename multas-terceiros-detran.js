@@ -143,7 +143,13 @@ function detranClassificarErro(texto){
 // registrado em SC ('outra_uf') - pedido do Sérgio 2026-12-18: nunca tentar
 // de novo essa mesma placa no DETRAN-SC.
 function detranVeiculoConcluido(v){
-    return !!v && (!v.erro || v.tipoErro === 'outra_uf');
+    if(!v) return false;
+    if(!v.erro) return true;
+    if(v.tipoErro === 'outra_uf') return true;
+    // Progresso salvo antes de 2026-12-18 (v1.6.0 da ponte/v3 deste arquivo)
+    // já guardava esse texto, mas sem o campo tipoErro - reconhece pelo texto
+    // pra não tratar como pendente algo que já era "outra UF".
+    return /^N[ÃA]O REGISTRADO EM SC/i.test(String(v.erro));
 }
 
 // Compara o dossiê com o sistema e diz o que fazer, sem gravar nada.
@@ -634,7 +640,7 @@ function detranDesenhar(){
     const porVeiculoHtml = lote ? (x.filaOriginal || x.fila).map(v => {
         const p = x.porVeiculo[v.placa];
         const st = !p ? (v.placa === placaAtualUi && !['fim', 'erro'].includes(x.fase) ? '<span class="text-primary">consultando...</span>' : '<span class="text-muted">aguardando</span>')
-            : (p.tipoErro === 'outra_uf' ? '<span class="text-warning">🏳️ veículo de outra UF</span>'
+            : (p.tipoErro === 'outra_uf' || (p.erro && /^N[ÃA]O REGISTRADO EM SC/i.test(p.erro)) ? '<span class="text-warning">🏳️ veículo de outra UF</span>'
                 : p.erro ? `<span class="text-danger">${meEsc(p.erro)}</span>`
                 : p.encontradas != null ? `${p.encontradas} em aberto · ${p.boletos} boleto(s) · ${p.novas} nova(s) · ${p.codigos} código(s)`
                 : '<span class="text-success">✓ consultado (rodada anterior)</span>');
@@ -1126,16 +1132,30 @@ async function consultarDetran(){
 
         // Pedido do Sérgio 2026-12-18: clicar em "Consultar DETRAN" de novo não
         // pode voltar a consultar todo mundo do zero quando já existe uma
-        // consulta anterior interrompida - a situação de cada veículo (banco:
-        // consulta_detran_status) é quem decide isso, não só o localStorage
-        // desta aba, pra sobreviver mesmo trocando de computador/navegador.
+        // consulta anterior interrompida. A situação de cada veículo no banco
+        // (consulta_detran_status) é a fonte de verdade entre computadores/
+        // navegadores diferentes, MAS o progresso local (localStorage) desta
+        // aba também conta - é ele que carrega o histórico de antes desta
+        // coluna existir, então ignorá-lo faria a pergunta nunca aparecer
+        // para quem já vinha consultando desde antes desta atualização.
+        const progLocal = detranProgressoPendente();
         const statusDb = await detranStatusResumoDb(fila);
         const temPendenciaDb = !!(statusDb && statusDb.concluidos.length > 0 && statusDb.pendentes.length > 0);
-        if(temPendenciaDb){
-            const escolha = await detranAbrirEscolhaRetomar(statusDb.total, statusDb.concluidos.length, statusDb.pendentes.length);
+        const temPendenciaLocal = !!progLocal;
+        if(temPendenciaDb || temPendenciaLocal){
+            let total, feitos, faltam;
+            if(temPendenciaLocal){
+                const pv = progLocal.porVeiculo || {};
+                feitos = progLocal.fila.filter(v => detranVeiculoConcluido(pv[v.placa])).length;
+                total = progLocal.fila.length;
+                faltam = total - feitos;
+            } else {
+                total = statusDb.total; feitos = statusDb.concluidos.length; faltam = statusDb.pendentes.length;
+            }
+            const escolha = await detranAbrirEscolhaRetomar(total, feitos, faltam);
             if(!escolha) return;
             if(escolha === 'continuar'){
-                if(detranProgressoPendente()){ detranContinuarConsulta(); return; }
+                if(progLocal){ detranContinuarConsulta(); return; }
                 // Sem progresso salvo nesta aba (navegador trocado/limpo) -
                 // continua só com base no banco: fila reduzida aos pendentes,
                 // seguindo o fluxo normal abaixo (nada do que já foi gravado -
