@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Alugar - Ponte DETRAN
 // @namespace    https://sergiolopesaguiar.github.io/alugar/
-// @version      1.5.0
+// @version      1.6.0
 // @description  Liga o botão "Consultar DETRAN" da tela Multas do Sistema Alugar ao Dossiê do Veículo do DETRAN/SC. Só age quando a janela foi aberta pelo sistema.
 // @match        https://servicos.detran.sc.gov.br/*
 // @grant        none
@@ -127,6 +127,14 @@
         return /est[aá] protegido/i.test((document.body && document.body.innerText) || '');
     }
 
+    // Erro imediato do DETRAN quando a placa/renavam não existe na base de SC
+    // (ex.: veículo registrado em outro estado). Aparece como faixa vermelha
+    // na própria tela de consulta, sem nunca abrir o dossiê - sem isso, o
+    // sistema só percebia depois de 2 minutos de timeout genérico.
+    function textoNaoEncontradoSC(){
+        return /não encontrado.{0,40}base estadual de santa catarina/i.test((document.body && document.body.innerText) || '');
+    }
+
     function limpar(o, campos){
         const r = {};
         campos.forEach(c => { if(o[c] !== undefined) r[c] = o[c]; });
@@ -166,6 +174,12 @@
                         if(textoProtegido()){
                             enviarMeu({tipo: 'erro', texto: 'O DETRAN informou que o veículo ' + pedido.placa + ' está protegido (consulta bloqueada pelo proprietário). É preciso o proprietário liberar junto ao DETRAN.'});
                             faixa('veículo protegido - consulta bloqueada.', '#dc3545');
+                            pedido = null; salvarPedido();
+                            return;
+                        }
+                        if(textoNaoEncontradoSC()){
+                            enviarMeu({tipo: 'erro', texto: 'NÃO REGISTRADO EM SC: o DETRAN/SC não encontrou a placa ' + pedido.placa + ' na base estadual (veículo não encontrado com os dados informados). Provavelmente não é um veículo registrado em Santa Catarina.'});
+                            faixa('placa ' + pedido.placa + ' não encontrada na base de SC.', '#dc3545');
                             pedido = null; salvarPedido();
                             return;
                         }
