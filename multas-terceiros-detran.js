@@ -439,8 +439,8 @@ function detranAtualizarBotao(){
     const ult = placa ? detranUltimaConsulta(placa) : detranUltimaConsulta('*');
     if(!placa){
         b.disabled = false;
-        b.innerHTML = '<i class="bi bi-search"></i> Consultar DETRAN (todos)';
-        b.title = 'Consultar no DETRAN/SC todos os veículos ativos com Renavam' + (ult ? ` (última consulta geral: ${detranHoraBr(new Date(ult.em))})` : '');
+        b.innerHTML = '<i class="bi bi-search"></i> Consultar DETRAN <i class="bi bi-caret-down-fill small"></i>';
+        b.title = 'Abre o menu: consultar todos, continuar consulta anterior, selecionar placas manualmente ou consultar por quantidade' + (ult ? ` (última consulta geral: ${detranHoraBr(new Date(ult.em))})` : '');
         return;
     }
     b.innerHTML = '<i class="bi bi-search"></i> Consultar DETRAN';
@@ -452,7 +452,13 @@ function detranAtualizarBotao(){
         b.title = 'Este veículo não tem Renavam cadastrado (Cadastros > Veículos) - o DETRAN exige placa + Renavam';
     } else {
         b.disabled = false;
-        b.title = 'Consultar multas e boletos desta placa no DETRAN/SC' + (ult ? ` (última consulta: ${detranHoraBr(new Date(ult.em))})` : '');
+        // Última consulta BEM-SUCEDIDA (banco, sobrevive entre navegadores/
+        // computadores) tem prioridade sobre a última tentativa só desta aba.
+        const infoBanco = detranVeiculosInfo ? detranVeiculosInfo.get(placa) : null;
+        const sucessoEm = infoBanco && infoBanco.consulta_detran_sucesso_em ? new Date(infoBanco.consulta_detran_sucesso_em) : null;
+        b.title = 'Consultar multas e boletos desta placa no DETRAN/SC' + (sucessoEm
+            ? ` (última consulta com sucesso: ${detranHoraBr(sucessoEm)})`
+            : (ult ? ` (última tentativa: ${detranHoraBr(new Date(ult.em))})` : ''));
     }
     detranAtualizarBotoesRetomar();
 }
@@ -488,7 +494,7 @@ function detranInstalarBotao(){
     b.className = 'btn btn-outline-danger';
     b.disabled = true;
     b.innerHTML = '<i class="bi bi-search"></i> Consultar DETRAN';
-    b.onclick = () => consultarDetran();
+    b.onclick = () => detranCliqueConsultar();
     ref.insertAdjacentElement('afterend', b);
 
     const bContinuar = document.createElement('button');
@@ -522,10 +528,19 @@ function detranInstalarBotao(){
 // já seleciona situacao), mas é relida à parte aqui para não depender da
 // ordem de carregamento entre os dois arquivos.
 let detranStatusVeiculos = null;   // placa -> situacao
+// placa -> {id, placa, renavam, proprietario_nome, uf, situacao,
+// consulta_detran_status, consulta_detran_em, consulta_detran_sucesso_em,
+// consulta_detran_detalhe} - usado pelo menu "Consultar DETRAN" (seleção
+// manual, por quantidade e para mostrar a última consulta bem-sucedida).
+let detranVeiculosInfo = null;
 async function detranCarregarStatus(){
     try {
-        const {data, error} = await supabaseClient.from('veiculos_terceiros').select('placa, situacao');
-        if(!error) detranStatusVeiculos = new Map((data || []).map(v => [v.placa, v.situacao || '']));
+        const {data, error} = await supabaseClient.from('veiculos_terceiros')
+            .select('id, placa, renavam, proprietario_nome, uf, situacao, consulta_detran_status, consulta_detran_em, consulta_detran_sucesso_em, consulta_detran_detalhe');
+        if(!error){
+            detranStatusVeiculos = new Map((data || []).map(v => [v.placa, v.situacao || '']));
+            detranVeiculosInfo = new Map((data || []).map(v => [v.placa, v]));
+        }
     } catch(e){}
 }
 if(typeof window !== 'undefined' && typeof supabaseClient !== 'undefined') detranCarregarStatus();
@@ -542,11 +557,30 @@ if(typeof window !== 'undefined' && typeof supabaseClient !== 'undefined') detra
 // quando a consulta é retomada na MESMA aba/navegador.
 function detranStatusGravar(veiculoId, status, detalhe){
     if(!veiculoId || typeof supabaseClient === 'undefined') return;
-    supabaseClient.from('veiculos_terceiros').update({
+    const agora = new Date().toISOString();
+    const patch = {
         consulta_detran_status: status,
-        consulta_detran_em: new Date().toISOString(),
+        consulta_detran_em: agora,
         consulta_detran_detalhe: detalhe ? String(detalhe).slice(0, 500) : null
-    }).eq('id', veiculoId).then(() => {}, () => {});
+    };
+    // Guardada à parte (coluna própria) porque consulta_detran_em é
+    // sobrescrita por QUALQUER tentativa (inclusive erro/limite depois de um
+    // sucesso) - pedido do Sérgio 2026-12-18: mostrar a data da última
+    // consulta BEM-SUCEDIDA de cada veículo, mesmo que uma tentativa mais
+    // recente tenha falhado.
+    if(status === 'sucesso') patch.consulta_detran_sucesso_em = agora;
+    supabaseClient.from('veiculos_terceiros').update(patch).eq('id', veiculoId).then(() => {}, () => {});
+    if(detranVeiculosInfo && detranVeiculosInfo.has(_detranPlacaDoId(veiculoId))){
+        Object.assign(detranVeiculosInfo.get(_detranPlacaDoId(veiculoId)), patch);
+    }
+}
+
+// Pequeno auxiliar: acha a placa a partir do id (para atualizar o cache local
+// detranVeiculosInfo sem esperar um novo SELECT).
+function _detranPlacaDoId(veiculoId){
+    if(!detranVeiculosInfo) return null;
+    for(const [placa, info] of detranVeiculosInfo){ if(info && Number(info.id) === Number(veiculoId)) return placa; }
+    return null;
 }
 
 // Lê do banco a situação atual de cada veículo da fila (fresca - não usa
@@ -1174,14 +1208,30 @@ async function consultarDetran(){
             if(!confirm(`Consultar no DETRAN os ${fila.length} veículos de terceiros ativos com Renavam?\n\nLeva cerca de 15 a 30 segundos por placa. Infrações novas são cadastradas e códigos de barras inseridos; e-mails só são enviados depois, quando você clicar em ENVIAR em cada um.${fora.semRenavam.length ? `\n\nSem Renavam (não serão consultados): ${fora.semRenavam.map(v => v.placa).join(', ')}` : ''}`)) return;
         }
     }
-    if(detranExec && !['fim', 'erro'].includes(detranExec.fase) && !confirm('Já existe uma consulta em andamento. Começar de novo?')) return;
+    await detranIniciarExecucao(fila, filaCompleta, {fora, statusDbContinuando, geral: !placa});
+}
+
+// ====================================================================== motor compartilhado: começa de fato a execução
+// Extraído de consultarDetran() (2026-12-18) para ser reaproveitado pelas
+// novas opções do menu "Consultar DETRAN" (todos / continuar / seleção
+// manual / por quantidade) - o comportamento é idêntico ao que já existia,
+// só reorganizado para não duplicar os ~30 linhas que abrem a aba do DETRAN,
+// montam detranExec e iniciam o primeiro veículo.
+async function detranIniciarExecucao(fila, filaCompleta, opcoes){
+    opcoes = opcoes || {};
+    const fora = opcoes.fora || null;
+    const statusDbContinuando = opcoes.statusDbContinuando || null;
+    const geral = !!opcoes.geral;
+
+    if(!fila || !fila.length){ alert('Nenhum veículo para consultar.'); return false; }
+    if(detranExec && !['fim', 'erro'].includes(detranExec.fase) && !confirm('Já existe uma consulta em andamento. Começar de novo?')) return false;
 
     // Abre já (resposta direta ao clique, senão o Chrome bloqueia). Em aba, para
     // a barra de favoritos aparecer (favorito "Ponte DETRAN").
     const janela = window.open(DETRAN_URL_CONSULTA, 'alugarDetranTerceiros');
     if(!janela){
         alert('O Chrome bloqueou a aba do DETRAN. Permita pop-ups para este site e tente de novo.');
-        return;
+        return false;
     }
 
     detranPedirGoogleJaNoClique();
@@ -1190,7 +1240,7 @@ async function consultarDetran(){
     const base = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
     detranExec = {
         base, id: base + '-0', fila, filaOriginal: filaCompleta, atual: 0, janela, ack: false, fase: 'consultando',
-        log: [], novas: [], boletos: [], pdfsAuto: [], anexoPromise: null, boletosDaPlacaAtual: [], pdfsAutoDaPlacaAtual: [], aviso: null, porVeiculo: {}, parado: false, geral: !placa, iniciadoEm: new Date().toISOString(),
+        log: [], novas: [], boletos: [], pdfsAuto: [], anexoPromise: null, boletosDaPlacaAtual: [], pdfsAutoDaPlacaAtual: [], aviso: null, porVeiculo: {}, parado: false, geral, iniciadoEm: new Date().toISOString(),
         resumo: {encontradas: 0, boletos: 0, novas: 0, codigos: 0, anexos: 0, emails: 0, pendencias: [], em: null}
     };
     if(statusDbContinuando){
@@ -1213,6 +1263,7 @@ async function consultarDetran(){
     mostrarModal(detranModal());
     detranIniciarVeiculo();
     detranArmarAvisoPonte();
+    return true;
 }
 
 // Modal simples (pedido do Sérgio 2026-12-18) com as duas opções - mostrado
@@ -1248,6 +1299,202 @@ function detranAbrirEscolhaRetomar(total, feitos, faltam){
         el.querySelector('#btnDetranEscolhaTudo').onclick = () => finalizar('tudo');
         mostrarModal(el);
     });
+}
+
+// ====================================================================== menu "Consultar DETRAN" (pedido do Sérgio 2026-12-18)
+// Clique no botão: com placa filtrada, mantém o comportamento de sempre
+// (consulta só aquela placa, direto). Sem placa filtrada, abre este menu com
+// as 4 opções pedidas, em vez de consultar direto ou perguntar só
+// continuar/tudo como antes.
+function detranCliqueConsultar(){
+    const placa = document.getElementById('filtroPlaca')?.value || '';
+    if(placa){ consultarDetran(); return; }
+    detranAbrirMenuOpcoes();
+}
+
+async function detranAbrirMenuOpcoes(){
+    if(!detranStatusVeiculos || !detranVeiculosInfo){
+        detranCarregarStatus();
+        alert('Carregando a situação dos veículos de terceiros... clique de novo em alguns segundos.');
+        return;
+    }
+    const fora = detranSepararFrota((veiculosCache || []).filter(v => detranPlacaLiberada(v.placa))
+        .map(v => Object.assign({}, v, {situacao: v.situacao || detranStatusVeiculos.get(v.placa) || ''})));
+    const filaTotal = fora.consultar;
+
+    const progLocal = detranProgressoPendente();
+    let statusDb = null, temPendencia = !!progLocal;
+    if(!temPendencia && filaTotal.length){
+        statusDb = await detranStatusResumoDb(filaTotal);
+        temPendencia = !!(statusDb && statusDb.concluidos.length > 0 && statusDb.pendentes.length > 0);
+    }
+
+    const el = garantirModal('modalDetranMenu', 'modal-sm');
+    el.setAttribute('data-bs-backdrop', 'static');
+    el.querySelector('.modal-content').innerHTML = `
+        <div class="modal-header">
+            <h5 class="modal-title"><i class="bi bi-search"></i> Consultar DETRAN/SC</h5>
+            <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body d-grid gap-2">
+            <button type="button" class="btn btn-outline-danger text-start" id="btnMenuTodos"><i class="bi bi-collection"></i> Consultar todos os veículos</button>
+            <button type="button" class="btn btn-outline-success text-start" id="btnMenuContinuar" ${temPendencia ? '' : 'disabled title="Não há consulta anterior pendente"'}><i class="bi bi-play-fill"></i> Continuar consulta anterior</button>
+            <button type="button" class="btn btn-outline-primary text-start" id="btnMenuManual"><i class="bi bi-ui-checks"></i> Selecionar placas manualmente</button>
+            <button type="button" class="btn btn-outline-secondary text-start" id="btnMenuQtd"><i class="bi bi-sort-numeric-down"></i> Consultar por quantidade de veículos</button>
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>
+        </div>`;
+    el.querySelector('#btnMenuTodos').onclick = () => { esconderModal(el); detranMenuConsultarTodos(filaTotal, fora); };
+    if(temPendencia) el.querySelector('#btnMenuContinuar').onclick = () => { esconderModal(el); detranMenuContinuar(progLocal, statusDb, filaTotal); };
+    el.querySelector('#btnMenuManual').onclick = () => { esconderModal(el); detranAbrirSelecaoManual(fora); };
+    el.querySelector('#btnMenuQtd').onclick = () => { esconderModal(el); detranAbrirPorQuantidade(filaTotal); };
+    mostrarModal(el);
+}
+
+async function detranMenuConsultarTodos(filaTotal, fora){
+    if(!filaTotal.length){ alert('Nenhum veículo de terceiro ativo com Renavam para consultar.'); return; }
+    if(!confirm(`Consultar no DETRAN todos os ${filaTotal.length} veículos de terceiros ativos com Renavam, do início?\n\nOs dados já gravados (multas, códigos de barras, documentos anexados e e-mails enviados) NÃO são apagados - só o controle de quem já foi consultado é zerado.${fora.semRenavam.length ? `\n\nSem Renavam (não serão consultados): ${fora.semRenavam.map(v => v.placa).join(', ')}` : ''}`)) return;
+    detranProgressoLimpar();
+    await detranStatusResetarTodos(filaTotal);
+    await detranIniciarExecucao(filaTotal, filaTotal, {fora, geral: true});
+}
+
+async function detranMenuContinuar(progLocal, statusDb, filaTotal){
+    if(progLocal){ detranContinuarConsulta(); return; }
+    if(!statusDb) statusDb = await detranStatusResumoDb(filaTotal);
+    if(!statusDb || !statusDb.pendentes.length){ alert('Não há consulta anterior pendente.'); return; }
+    await detranIniciarExecucao(statusDb.pendentes, filaTotal, {statusDbContinuando: statusDb, geral: true});
+}
+
+// -------------------------------------------------- "Selecionar placas manualmente"
+// Lista todos os veículos de terceiros (ativos e inativos - quem está vendo a
+// lista decide; inativo só fica sem o checkbox marcável se também não tiver
+// Renavam), com busca por placa, filtro por proprietário e por UF, seleção
+// múltipla e "desmarcar todos". Pedido do Sérgio 2026-12-18.
+function detranAbrirSelecaoManual(fora){
+    const porPlacaInfo = detranVeiculosInfo || new Map();
+    const lista = (veiculosCache || []).filter(v => detranPlacaLiberada(v.placa)).map(v => {
+        const info = porPlacaInfo.get(v.placa) || {};
+        return Object.assign({}, v, {
+            situacao: v.situacao || info.situacao || '',
+            uf: v.uf || info.uf || '',
+            consulta_detran_sucesso_em: info.consulta_detran_sucesso_em || null
+        });
+    }).sort((a, b) => String(a.placa).localeCompare(String(b.placa)));
+
+    const proprietarios = [...new Set(lista.map(v => v.proprietario_nome).filter(Boolean))].sort();
+    const ufs = [...new Set(lista.map(v => v.uf).filter(Boolean))].sort();
+
+    const el = garantirModal('modalDetranManual', 'modal-lg');
+    el.setAttribute('data-bs-backdrop', 'static');
+
+    const linha = v => `<tr data-placa="${meEsc(v.placa)}" data-prop="${meEsc(v.proprietario_nome || '')}" data-uf="${meEsc(v.uf || '')}">
+        <td><input type="checkbox" class="form-check-input chkManualPlaca" value="${meEsc(v.placa)}" ${v.renavam ? '' : 'disabled'} title="${v.renavam ? '' : 'Sem Renavam cadastrado - o DETRAN exige placa + Renavam'}"></td>
+        <td>${meEsc(v.placa)}</td>
+        <td>${meEsc(v.proprietario_nome || '')}</td>
+        <td>${meEsc(v.uf || '')}</td>
+        <td>${v.situacao !== 'ativo' ? '<span class="badge bg-secondary">inativo</span>' : ''}</td>
+        <td class="small">${v.consulta_detran_sucesso_em ? meEsc(detranHoraBr(new Date(v.consulta_detran_sucesso_em))) : '<span class="text-muted">nunca</span>'}</td>
+    </tr>`;
+
+    el.querySelector('.modal-content').innerHTML = `
+        <div class="modal-header">
+            <h5 class="modal-title"><i class="bi bi-ui-checks"></i> Selecionar placas manualmente</h5>
+            <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+            <div class="row g-2 mb-2">
+                <div class="col-12 col-md-5"><input type="text" class="form-control form-control-sm" id="manualBuscaPlaca" placeholder="Buscar por placa..."></div>
+                <div class="col-7 col-md-4"><select class="form-select form-select-sm" id="manualFiltroProp"><option value="">Todos os proprietários</option>${proprietarios.map(p => `<option value="${meEsc(p)}">${meEsc(p)}</option>`).join('')}</select></div>
+                <div class="col-5 col-md-3"><select class="form-select form-select-sm" id="manualFiltroUf"><option value="">Todos os estados</option>${ufs.map(u => `<option value="${meEsc(u)}">${meEsc(u)}</option>`).join('')}</select></div>
+            </div>
+            <div class="d-flex justify-content-between align-items-center mb-2">
+                <div class="small text-muted"><span id="manualContagem">0</span> selecionada(s) de ${lista.length}</div>
+                <button type="button" class="btn btn-sm btn-outline-secondary" id="manualDesmarcarTodos">Desmarcar todos</button>
+            </div>
+            <div class="table-responsive" style="max-height: 50vh;">
+                <table class="table table-sm table-hover align-middle mb-0">
+                    <thead><tr><th></th><th>Placa</th><th>Proprietário</th><th>UF</th><th>Situação</th><th>Última consulta c/ sucesso</th></tr></thead>
+                    <tbody id="manualTbody">${lista.map(linha).join('')}</tbody>
+                </table>
+            </div>
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="btn btn-danger" id="manualConfirmar"><i class="bi bi-search"></i> Consultar selecionados</button>
+            <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>
+        </div>`;
+
+    const tbody = el.querySelector('#manualTbody');
+    const contagemEl = el.querySelector('#manualContagem');
+    const atualizarContagem = () => { contagemEl.textContent = tbody.querySelectorAll('.chkManualPlaca:checked').length; };
+    tbody.addEventListener('change', e => { if(e.target.classList.contains('chkManualPlaca')) atualizarContagem(); });
+
+    const aplicarFiltro = () => {
+        const busca = (el.querySelector('#manualBuscaPlaca').value || '').trim().toUpperCase();
+        const prop = el.querySelector('#manualFiltroProp').value;
+        const uf = el.querySelector('#manualFiltroUf').value;
+        tbody.querySelectorAll('tr').forEach(tr => {
+            const ok = (!busca || tr.dataset.placa.toUpperCase().includes(busca))
+                && (!prop || tr.dataset.prop === prop)
+                && (!uf || tr.dataset.uf === uf);
+            tr.classList.toggle('d-none', !ok);
+        });
+    };
+    el.querySelector('#manualBuscaPlaca').oninput = aplicarFiltro;
+    el.querySelector('#manualFiltroProp').onchange = aplicarFiltro;
+    el.querySelector('#manualFiltroUf').onchange = aplicarFiltro;
+    el.querySelector('#manualDesmarcarTodos').onclick = () => { tbody.querySelectorAll('.chkManualPlaca:checked').forEach(c => { c.checked = false; }); atualizarContagem(); };
+
+    el.querySelector('#manualConfirmar').onclick = async () => {
+        const placasSelecionadas = [...tbody.querySelectorAll('.chkManualPlaca:checked')].map(c => c.value);
+        if(!placasSelecionadas.length){ alert('Selecione ao menos uma placa.'); return; }
+        const porPlaca = new Map(lista.map(v => [v.placa, v]));
+        const filaSel = placasSelecionadas.map(p => porPlaca.get(p)).filter(Boolean);
+        esconderModal(el);
+        await detranIniciarExecucao(filaSel, filaSel, {geral: true});
+    };
+
+    mostrarModal(el);
+}
+
+// -------------------------------------------------- "Consultar por quantidade de veículos"
+// Prioriza: 1) nunca consultados com sucesso (consulta_detran_sucesso_em
+// nulo), 2) depois os com a consulta bem-sucedida mais antiga. Pedido do
+// Sérgio 2026-12-18.
+function detranAbrirPorQuantidade(filaTotal){
+    if(!filaTotal.length){ alert('Nenhum veículo de terceiro ativo com Renavam para consultar.'); return; }
+    const el = garantirModal('modalDetranQtd', 'modal-sm');
+    el.setAttribute('data-bs-backdrop', 'static');
+    const sugestao = Math.min(25, filaTotal.length);
+    el.querySelector('.modal-content').innerHTML = `
+        <div class="modal-header">
+            <h5 class="modal-title"><i class="bi bi-sort-numeric-down"></i> Consultar por quantidade</h5>
+            <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+            <label class="form-label small" for="qtdDetranInput">Quantos veículos deseja consultar agora?</label>
+            <input type="number" min="1" max="${filaTotal.length}" value="${sugestao}" class="form-control" id="qtdDetranInput">
+            <div class="form-text">Prioriza os veículos que nunca foram consultados com sucesso e, depois, os com a consulta bem-sucedida mais antiga. Total disponível: ${filaTotal.length}.</div>
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="btn btn-danger" id="qtdConfirmar"><i class="bi bi-search"></i> Consultar</button>
+            <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>
+        </div>`;
+    el.querySelector('#qtdConfirmar').onclick = async () => {
+        const n = Math.max(1, Math.min(filaTotal.length, parseInt(el.querySelector('#qtdDetranInput').value, 10) || 0));
+        if(!n){ alert('Informe uma quantidade válida.'); return; }
+        const porPlacaInfo = detranVeiculosInfo || new Map();
+        const tempo = v => {
+            const info = porPlacaInfo.get(v.placa);
+            return info && info.consulta_detran_sucesso_em ? new Date(info.consulta_detran_sucesso_em).getTime() : -1;
+        };
+        const ordenada = filaTotal.slice().sort((a, b) => tempo(a) - tempo(b));
+        const filaSel = ordenada.slice(0, n);
+        esconderModal(el);
+        await detranIniciarExecucao(filaSel, filaSel, {geral: true});
+    };
+    mostrarModal(el);
 }
 
 // Mensagem de ajuda quando a aba do DETRAN não confirma em 12s (ponte não
@@ -1359,6 +1606,17 @@ function detranVeiculoComErro(texto){
         // DETRAN do estado correspondente.
         detranPendencia(`🏳️ <b>${meEsc(v.placa)}: veículo de outra UF</b> - ${meEsc(texto)} Não será tentado de novo no DETRAN/SC; consulte no DETRAN do estado correspondente.`);
         detranLog(`${meEsc(v.placa)}: veículo de outra UF - pulando para a próxima placa.`, 'text-warning');
+    } else if(tipoErro === 'limite' && x.geral){
+        // Pedido do Sérgio 2026-12-18: quando o DETRAN acusa limite de
+        // consultas atingido, não adianta insistir nas próximas placas (só
+        // piora o bloqueio) - para a consulta inteira aqui (como o botão
+        // "Parar"), com o progresso já salvo (detranProgressoSalvar roda logo
+        // abaixo, em detranProximoVeiculo, antes de checar x.parado). Esta
+        // placa fica pendente (erro "retentável") e "Continuar consulta"
+        // tenta ela de novo primeiro, mais tarde.
+        x.parado = true;
+        detranPendencia(`⛔ <b>Limite de consultas do DETRAN atingido</b> (em ${meEsc(v.placa)}) - consulta interrompida para não piorar o bloqueio. Use "Continuar consulta" mais tarde para retomar de onde parou.`);
+        detranLog(`${meEsc(v.placa)}: limite de consultas do DETRAN atingido - interrompendo a consulta inteira (retome depois em "Continuar consulta").`, 'text-danger');
     } else {
         detranPendencia(`${meEsc(v.placa)}: ${meEsc(texto)}`);
         detranLog(`${meEsc(v.placa)}: ${meEsc(texto)}`, 'text-danger');
