@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Alugar - Ponte DETRAN
 // @namespace    https://sergiolopesaguiar.github.io/alugar/
-// @version      1.7.0
+// @version      1.7.1
 // @description  Liga o botão "Consultar DETRAN" da tela Multas do Sistema Alugar ao Dossiê do Veículo do DETRAN/SC. Só age quando a janela foi aberta pelo sistema.
 // @match        https://servicos.detran.sc.gov.br/*
 // @grant        none
@@ -341,11 +341,25 @@
         return null;
     }
 
+    // Achado em 2026-12-18 (teste real): logo depois do "dados" ser enviado,
+    // às vezes o botão ainda não existe no DOM (a tela acabou de montar a
+    // seção de débitos) - um teste manual 1-2s depois, na mesma página,
+    // sempre achava. Por isso espera até 5s (10 tentativas de 500ms) antes de
+    // desistir, em vez de checar só uma vez.
+    async function esperarBotaoBoleto(deb){
+        for(let i = 0; i < 10; i++){
+            const b = acharBotaoBoleto(deb);
+            if(b) return b;
+            await sleep(500);
+        }
+        return null;
+    }
+
     async function baixarBoletos(debitos){
         for(const deb of debitos){
             try {
-                const btn = acharBotaoBoleto(deb);
-                if(!btn) throw new Error('botão "Baixar Boleto" não encontrado no dossiê');
+                const btn = await esperarBotaoBoleto(deb);
+                if(!btn) throw new Error('botão "Baixar Boleto" não encontrado no dossiê (' + botoesBaixarBoleto().length + ' botão(ões) na tela)');
                 status('baixando o boleto do débito...');
                 let capt = null;
                 for(let tentativa = 1; tentativa <= 3 && !capt; tentativa++){
