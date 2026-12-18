@@ -1440,7 +1440,12 @@ async function detranProcessarDados(d){
     const boletosDaPlaca = [];
     const detranEmpilharBoleto = (multaId, numeroAuto, debito) => {
         if(detranDigitos(debito?.linhaDigitavel)){
-            boletosDaPlaca.push({multaId, placa, numeroAuto, idDebito: debito.idDebito, linhaDigitavel: debito.linhaDigitavel, pdf: null, pdfErro: null, anexado: false});
+            // descricaoClasse precisa seguir até a ponte: é o único campo do
+            // débito que aparece como texto visível perto do botão "Baixar
+            // Boleto" na tela do DETRAN (a linha digitável e o idDebito não
+            // aparecem) - sem ele, a ponte não consegue achar o botão certo
+            // quando o dossiê tem mais de um débito em aberto (2026-12-18).
+            boletosDaPlaca.push({multaId, placa, numeroAuto, idDebito: debito.idDebito, linhaDigitavel: debito.linhaDigitavel, descricaoClasse: debito.descricaoClasse, pdf: null, pdfErro: null, anexado: false});
         }
     };
     for(const c of plano.codigos){
@@ -1551,7 +1556,7 @@ function detranIniciarBoletosOuProximo(){
     }
     x.fase = 'baixando-boleto';
     detranLog(`${meEsc(pendentes[0].placa)}: baixando ${pendentes.length} boleto(s)...`);
-    detranEnviar({tipo: 'baixar-boletos', debitos: pendentes.map(b => ({idDebito: b.idDebito, linhaDigitavel: b.linhaDigitavel}))});
+    detranEnviar({tipo: 'baixar-boletos', debitos: pendentes.map(b => ({idDebito: b.idDebito, linhaDigitavel: b.linhaDigitavel, descricaoClasse: b.descricaoClasse}))});
     clearTimeout(x.timerBoletos);
     x.timerBoletos = setTimeout(() => {
         if(x !== detranExec || x.fase !== 'baixando-boleto') return;
