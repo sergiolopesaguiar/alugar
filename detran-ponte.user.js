@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Alugar - Ponte DETRAN
 // @namespace    https://sergiolopesaguiar.github.io/alugar/
-// @version      1.4.0
+// @version      1.5.0
 // @description  Liga o botão "Consultar DETRAN" da tela Multas do Sistema Alugar ao Dossiê do Veículo do DETRAN/SC. Só age quando a janela foi aberta pelo sistema.
 // @match        https://servicos.detran.sc.gov.br/*
 // @grant        none
@@ -17,6 +17,8 @@
 //   componente da página e devolve para a tela Multas.
 // - Se a tela pedir os PDFs, clica em "Baixar" de cada infração, captura o
 //   arquivo (sem salvar na pasta Downloads) e devolve.
+// - Se a tela pedir os boletos (2026-12-18), clica em "Baixar Boleto" de cada
+//   débito pendente (mesmo mecanismo de captura) e devolve.
 // - Só conversa com https://sergiolopesaguiar.github.io (origem conferida nos
 //   dois sentidos). Não faz login, não resolve CAPTCHA, não paga nada.
 
@@ -288,6 +290,64 @@
         faixa('consulta concluída - pode fechar esta janela ou voltar ao sistema.', '#198754');
     }
 
+    // --------------------------------------------------------------- boletos
+    // Diferente do PDF da infração (achado pelo número do auto, que aparece
+    // como texto na folha), o débito é achado pelo botão "Baixar Boleto" perto
+    // dele: sobe até 10 níveis a partir de cada botão candidato e confere se o
+    // bloco contém a linha digitável (só dígitos) ou o idDebito procurado. Com
+    // um só botão "Baixar Boleto" na tela (caso comum: 1 débito pendente),
+    // usa ele direto, sem precisar casar texto.
+    function botoesBaixarBoleto(){
+        return [...document.querySelectorAll('button')].filter(b => /BAIXAR\s*BOLETO/i.test(b.textContent));
+    }
+
+    function acharBotaoBoleto(deb){
+        const botoes = botoesBaixarBoleto();
+        if(botoes.length === 0) return null;
+        if(botoes.length === 1) return botoes[0];
+        const linhaAlvo = String(deb.linhaDigitavel || '').replace(/\D/g, '');
+        const idAlvo = String(deb.idDebito || '').trim();
+        for(const b of botoes){
+            let no = b;
+            for(let i = 0; i < 10 && no; i++){
+                no = no.parentElement;
+                if(!no) break;
+                const texto = no.textContent || '';
+                const digitos = texto.replace(/\D/g, '');
+                if((linhaAlvo && digitos.includes(linhaAlvo)) || (idAlvo && texto.includes(idAlvo))) return b;
+            }
+        }
+        return null;
+    }
+
+    async function baixarBoletos(debitos){
+        for(const deb of debitos){
+            try {
+                const btn = acharBotaoBoleto(deb);
+                if(!btn) throw new Error('botão "Baixar Boleto" não encontrado no dossiê');
+                status('baixando o boleto do débito...');
+                let capt = null;
+                for(let tentativa = 1; tentativa <= 3 && !capt; tentativa++){
+                    capt = await new Promise(ok => {
+                        const t = setTimeout(() => { capturar = null; ok(null); }, 15000);
+                        capturar = r => { clearTimeout(t); ok(r); };
+                        (acharBotaoBoleto(deb) || btn).click();
+                    });
+                    if(!capt && tentativa < 3) status('o DETRAN não respondeu - tentando de novo (' + (tentativa + 1) + '/3)...');
+                }
+                if(!capt) throw new Error('o DETRAN não gerou o boleto (3 tentativas)');
+                const blob = await fetch(capt.href).then(r => r.blob());
+                const buffer = await blob.arrayBuffer();
+                enviar({tipo: 'boleto', ok: true, idDebito: deb.idDebito, linhaDigitavel: deb.linhaDigitavel, nome: capt.nome, buffer}, [buffer]);
+            } catch(e){
+                enviar({tipo: 'boleto', ok: false, idDebito: deb.idDebito, linhaDigitavel: deb.linhaDigitavel, erro: e.message});
+            }
+            await sleep(1500);
+        }
+        enviar({tipo: 'boletos-fim'});
+        faixa('consulta concluída - pode fechar esta janela ou voltar ao sistema.', '#198754');
+    }
+
     // --------------------------------------------------------------- mensagens do sistema
     window.addEventListener('message', e => {
         if(e.origin !== SISTEMA) return;
@@ -303,6 +363,8 @@
             if(novo || pedido.fase === 'consultando') consultar();
         } else if(pedido && d.id === pedido.id && d.tipo === 'baixar'){
             baixarPdfs(d.autos || []);
+        } else if(pedido && d.id === pedido.id && d.tipo === 'baixar-boletos'){
+            baixarBoletos(d.debitos || []);
         } else if(pedido && d.id === pedido.id && d.tipo === 'encerrar'){
             pedido = null;
             salvarPedido();

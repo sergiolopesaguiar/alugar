@@ -351,6 +351,11 @@ function detranProgressoSalvar(){
             semEmail: !!n.semEmail,
             pdfErro: n.pdfErro || (n.id && !n.anexado && !n.pdf ? 'PDF ainda não anexado' : null)
         }));
+        const boletos = (x.boletos || []).map(b => ({
+            multaId: b.multaId, placa: b.placa, numeroAuto: b.numeroAuto, idDebito: b.idDebito, linhaDigitavel: b.linhaDigitavel,
+            anexado: !!b.anexado,
+            pdfErro: b.pdfErro || (!b.anexado && !b.pdf ? 'boleto ainda não anexado' : null)
+        }));
         const dados = {
             versao: 1,
             iniciado: x.iniciadoEm || new Date().toISOString(),
@@ -359,6 +364,7 @@ function detranProgressoSalvar(){
             porVeiculo: x.porVeiculo,
             resumo: x.resumo,
             novas,
+            boletos,
             log: (x.log || []).slice(-80)
         };
         localStorage.setItem(DETRAN_PROGRESSO_CHAVE, JSON.stringify(dados));
@@ -845,7 +851,13 @@ async function detranReceber(d){
             detranReceberPdf(d);
             break;
         case 'pdfs-fim':
-            if(x.fase === 'baixando'){ clearTimeout(x.timerPdfs); detranProximoVeiculo(); }
+            if(x.fase === 'baixando'){ clearTimeout(x.timerPdfs); detranIniciarBoletosOuProximo(); }
+            break;
+        case 'boleto':
+            detranReceberBoleto(d);
+            break;
+        case 'boletos-fim':
+            if(x.fase === 'baixando-boleto'){ clearTimeout(x.timerBoletos); detranProximoVeiculo(); }
             break;
     }
 }
@@ -884,7 +896,7 @@ function consultarDetran(){
     const base = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
     detranExec = {
         base, id: base + '-0', fila, filaOriginal: fila, atual: 0, janela, ack: false, fase: 'consultando',
-        log: [], novas: [], aviso: null, porVeiculo: {}, parado: false, geral: !placa, iniciadoEm: new Date().toISOString(),
+        log: [], novas: [], boletos: [], boletosDaPlacaAtual: [], aviso: null, porVeiculo: {}, parado: false, geral: !placa, iniciadoEm: new Date().toISOString(),
         resumo: {encontradas: 0, boletos: 0, novas: 0, codigos: 0, anexos: 0, emails: 0, pendencias: [], em: null}
     };
     if(fora){
@@ -936,16 +948,21 @@ function detranContinuarConsulta(){
     detranExec = {
         base, id: base + '-0', fila: pendentes, filaOriginal: prog.fila, atual: 0, janela, ack: false,
         fase: pendentes.length ? 'consultando' : 'fim',
-        log: prog.log || [], novas: (prog.novas || []).map(n => Object.assign({}, n)), aviso: null,
+        log: prog.log || [], novas: (prog.novas || []).map(n => Object.assign({}, n)),
+        boletos: (prog.boletos || []).map(b => Object.assign({}, b)), boletosDaPlacaAtual: [], aviso: null,
         porVeiculo: Object.assign({}, porVeiculo), parado: false, geral: true,
         iniciadoEm: prog.iniciado || new Date().toISOString(),
         resumo: Object.assign({pendencias: []}, prog.resumo || {})
     };
     detranExec.resumo.pendencias = (prog.resumo && prog.resumo.pendencias) ? prog.resumo.pendencias.slice() : [];
-    // PDFs baixados antes da interrupção não sobrevivem (o arquivo fica só na
-    // memória da aba) - vira pendência de anexar manualmente, sem duplicar nada.
+    // PDFs e boletos baixados antes da interrupção não sobrevivem (o arquivo
+    // fica só na memória da aba) - vira pendência de anexar manualmente, sem
+    // duplicar nada.
     detranExec.novas.filter(n => n.id && !n.anexado && n.pdfErro && !n.erro).forEach(n => {
         detranPendencia(`${meEsc(n.placa)} / ${meEsc(n.registro.numero_auto)}: PDF não anexado automaticamente (a consulta foi interrompida antes) - anexe manualmente pelo clipe.`);
+    });
+    detranExec.boletos.filter(b => !b.anexado && b.pdfErro).forEach(b => {
+        detranPendencia(`${meEsc(b.placa)} / ${meEsc(b.numeroAuto)}: boleto não anexado automaticamente (a consulta foi interrompida antes) - anexe manualmente pelo ícone de boleto.`);
     });
 
     mostrarModal(detranModal());
@@ -1040,7 +1057,15 @@ async function detranProcessarDados(d){
     plano.outroVeiculo.forEach(p => detranPendencia(`${meEsc(placa)}: o auto ${meEsc(p.inf.numeroAuto)} aparece no DETRAN desta placa, mas está cadastrado no sistema em outro veículo (multa #${p.multa.id}) - não foi duplicado. Confira.`));
     plano.debitosSemMulta.forEach(db => detranPendencia(`${meEsc(placa)}: débito no DETRAN sem multa correspondente - ${meEsc(db.descricaoClasse || db.idDebito)} – R$ ${meFmtValor(db.valorAtualizado)}${db.vencido ? ' <b class="text-danger">(vencido)</b>' : ''}. Não foi gravado.`));
 
-    // 1) códigos de barras
+    // 1) códigos de barras (e fila de boletos a baixar - 2026-12-18: todo
+    // débito pendente que ganhou código novo/atualizado tem um boleto
+    // novo/atualizado para baixar).
+    const boletosDaPlaca = [];
+    const detranEmpilharBoleto = (multaId, numeroAuto, debito) => {
+        if(detranDigitos(debito?.linhaDigitavel)){
+            boletosDaPlaca.push({multaId, placa, numeroAuto, idDebito: debito.idDebito, linhaDigitavel: debito.linhaDigitavel, pdf: null, pdfErro: null, anexado: false});
+        }
+    };
     for(const c of plano.codigos){
         const {error: e} = await supabaseClient.from('multas').update({codigo_barras: c.codigo}).eq('id', c.multa.id);
         if(e){
@@ -1048,8 +1073,14 @@ async function detranProcessarDados(d){
         } else {
             x.resumo.codigos++; pv.codigos++;
             detranLog(`${meEsc(placa)} / ${meEsc(c.multa.numero_auto)}: código de barras ${c.anterior ? 'atualizado (boleto novo)' : 'inserido'} - ícone vermelho.`, 'text-success');
+            detranEmpilharBoleto(c.multa.id, c.multa.numero_auto, c.debito);
         }
     }
+    // Backfill: multa com código já certo, mas sem boleto anexado ainda (ex.:
+    // primeira consulta depois desta funcionalidade existir).
+    plano.jaComCodigo.forEach(p => {
+        if(!detranMultaTemBoletoAnexado(p.multa.id)) detranEmpilharBoleto(p.multa.id, p.multa.numero_auto, p.debito);
+    });
 
     // 2) infrações novas
     const hoje = meDataLocalIso();
@@ -1076,15 +1107,22 @@ async function detranProcessarDados(d){
         novasDaPlaca.push(item);
         x.resumo.novas++; pv.novas++;
         if(registro.codigo_barras){ x.resumo.codigos++; pv.codigos++; }
+        detranEmpilharBoleto(ins.id, registro.numero_auto, n.debito);
         detranLog(`${meEsc(placa)}: infração nova ${meEsc(registro.numero_auto)} cadastrada (multa #${ins.id})${registro.codigo_barras ? ' com código de barras' : ''}${detranEhDnit(registro.orgao_autuador) ? ' - órgão 300 (DNIT)' : ''}${item.semEmail ? ' - multa por não identificação do infrator: e-mail NÃO será enviado (regra)' : ''}.`, 'text-success');
         if(!registro.data_limite_defesa) detranPendencia(`${meEsc(placa)} / ${meEsc(registro.numero_auto)}: o DETRAN não informou a data limite de defesa/indicação.`);
     }
 
     if(pv.codigos || pv.novas) await carregar();
 
+    x.boletos.push(...boletosDaPlaca);
+    // Guardado em x (não numa variável local) porque quem decide seguir para
+    // os boletos pode ser chamado depois, de outra função (pdfs-fim do PDF da
+    // infração, ou o timeout dele) - não dá para passar por parâmetro.
+    x.boletosDaPlacaAtual = boletosDaPlaca;
+
     // 3) PDFs das novas desta placa (enquanto o dossiê dela está aberto)
     if(novasDaPlaca.length === 0){
-        detranProximoVeiculo();
+        detranIniciarBoletosOuProximo();
         return;
     }
     x.fase = 'baixando';
@@ -1097,8 +1135,49 @@ async function detranProcessarDados(d){
             n.pdfErro = 'tempo esgotado';
             detranPendencia(`${meEsc(placa)} / ${meEsc(n.registro.numero_auto)}: o PDF não chegou do DETRAN (tempo esgotado). Anexe manualmente pelo clipe.`);
         });
-        detranProximoVeiculo();
+        detranIniciarBoletosOuProximo();
     }, detranTimeoutPdfMs(novasDaPlaca.length));
+}
+
+// Depois de resolvidas as infrações novas (cadastro + PDF do auto) da placa
+// atual, baixa os boletos pendentes dela (se houver, em x.boletosDaPlacaAtual)
+// antes de seguir para a próxima placa - ainda com o dossiê desta aberto na
+// aba do DETRAN.
+function detranIniciarBoletosOuProximo(){
+    const x = detranExec;
+    const pendentes = (x.boletosDaPlacaAtual || []).filter(b => !b.pdf && !b.pdfErro);
+    x.boletosDaPlacaAtual = pendentes;
+    if(pendentes.length === 0){
+        detranProximoVeiculo();
+        return;
+    }
+    x.fase = 'baixando-boleto';
+    detranLog(`${meEsc(pendentes[0].placa)}: baixando ${pendentes.length} boleto(s)...`);
+    detranEnviar({tipo: 'baixar-boletos', debitos: pendentes.map(b => ({idDebito: b.idDebito, linhaDigitavel: b.linhaDigitavel}))});
+    clearTimeout(x.timerBoletos);
+    x.timerBoletos = setTimeout(() => {
+        if(x !== detranExec || x.fase !== 'baixando-boleto') return;
+        pendentes.filter(b => !b.pdf && !b.pdfErro).forEach(b => {
+            b.pdfErro = 'tempo esgotado';
+            detranPendencia(`${meEsc(b.placa)} / ${meEsc(b.numeroAuto)}: o boleto não chegou do DETRAN (tempo esgotado). Anexe manualmente pelo ícone de boleto.`);
+        });
+        detranProximoVeiculo();
+    }, detranTimeoutBoletoMs(pendentes.length));
+}
+
+// Quanto esperar (ms) pelo(s) boleto(s) de uma placa antes de desistir e
+// marcar "tempo esgotado" (2026-12-18). O botão "Baixar Boleto" já fica
+// visível na mesma tela do dossiê (sem precisar abrir "Histórico de
+// infrações" e folhear páginas, como o PDF da infração às vezes precisa),
+// por isso a folga por boleto é menor que a do PDF (detranTimeoutPdfMs).
+function detranTimeoutBoletoMs(qtdBoletos){
+    return 20000 + 30000 * qtdBoletos;
+}
+
+// A multa já tem algum documento tipo "boleto" anexado (multas_anexos)?
+function detranMultaTemBoletoAnexado(multaId){
+    const lista = (typeof anexosPorMulta !== 'undefined' && anexosPorMulta.get(multaId)) || [];
+    return lista.some(a => a.tipo === 'boleto');
 }
 
 // Quanto esperar (ms) pelo(s) PDF(s) de uma placa antes de desistir e marcar
@@ -1146,24 +1225,52 @@ function detranReceberPdf(d){
     detranLog(`${meEsc(item.placa)} / ${meEsc(item.registro.numero_auto)}: PDF recebido (${fmtTamanho(item.pdf.size)}).`);
 }
 
+function detranReceberBoleto(d){
+    const x = detranExec;
+    const item = (x.boletosDaPlacaAtual || []).find(b =>
+        (d.idDebito && b.idDebito === d.idDebito) ||
+        (d.linhaDigitavel && detranDigitos(b.linhaDigitavel) === detranDigitos(d.linhaDigitavel)));
+    if(!item) return;
+    if(!d.ok || !d.buffer){
+        item.pdfErro = d.erro || 'boleto não encontrado';
+        detranPendencia(`${meEsc(item.placa)} / ${meEsc(item.numeroAuto)}: não foi possível baixar o boleto no DETRAN (${meEsc(item.pdfErro)}). Anexe manualmente pelo ícone de boleto.`);
+        detranDesenhar();
+        return;
+    }
+    const cab = new Uint8Array(d.buffer.slice(0, 5));
+    if(!arquivoEhPdf(cab)){
+        item.pdfErro = 'o arquivo recebido não é PDF';
+        detranPendencia(`${meEsc(item.placa)} / ${meEsc(item.numeroAuto)}: o DETRAN não devolveu um boleto em PDF válido.`);
+        detranDesenhar();
+        return;
+    }
+    const nome = d.nome || `boleto_${item.placa}_${detranNormAuto(item.numeroAuto)}.pdf`;
+    item.pdf = new File([d.buffer], nome, {type: 'application/pdf'});
+    detranLog(`${meEsc(item.placa)} / ${meEsc(item.numeroAuto)}: boleto recebido (${fmtTamanho(item.pdf.size)}).`);
+}
+
 // ====================================================================== depois de todas as placas
 async function detranDepoisDaFrota(){
     const x = detranExec;
     x.aviso = null;
     detranRegistrarResumo();
     const comPdf = x.novas.filter(n => n.id && n.pdf && !n.anexado);
-    if(comPdf.length && googleToken && googleToken.expira_em > Date.now() + 60000){
+    const comBoleto = (x.boletos || []).filter(b => b.pdf && !b.anexado);
+    const total = comPdf.length + comBoleto.length;
+    if(total && googleToken && googleToken.expira_em > Date.now() + 60000){
         await detranAnexarPdfs();
-    } else if(comPdf.length){
+    } else if(total){
         x.fase = 'aguardando-anexo';
-        x.aviso = {tipo: 'info', html: `Consulta no DETRAN terminada. Para anexar ${comPdf.length} PDF(s) no clipe é preciso entrar na conta Google da Alugar (alugarveiculos@gmail.com). Clique no botão azul abaixo.`};
+        const partes = [comPdf.length ? `${comPdf.length} PDF(s) de infração` : '', comBoleto.length ? `${comBoleto.length} boleto(s)` : ''].filter(Boolean).join(' e ');
+        x.aviso = {tipo: 'info', html: `Consulta no DETRAN terminada. Para anexar ${partes} é preciso entrar na conta Google da Alugar (alugarveiculos@gmail.com). Clique no botão azul abaixo.`};
         detranDesenhar();
     } else {
         detranPassarParaEmails();
     }
 }
 
-// Anexa os PDFs baixados no clipe de cada multa nova (Drive + multas_anexos).
+// Anexa os PDFs (clipe) e os boletos (ícone de boleto) baixados - Drive +
+// multas_anexos (tipos 'auto' e 'boleto').
 async function detranAnexarPdfs(){
     const x = detranExec;
     try {
@@ -1196,6 +1303,18 @@ async function detranAnexarPdfs(){
             detranProgressoSalvar();
         } catch(e){
             detranPendencia(`${meEsc(n.placa)} / ${meEsc(n.registro.numero_auto)}: PDF não anexado (${meEsc(e.message)}). Anexe manualmente pelo clipe.`);
+        }
+    }
+    for(const b of (x.boletos || []).filter(b => b.pdf && !b.anexado)){
+        try {
+            const multa = multaPorId(b.multaId) || {id: b.multaId, numero_auto: b.numeroAuto, veiculos: {placa: b.placa}};
+            await anexarOuSubstituirBoleto(multa, b.pdf);
+            b.anexado = true;
+            x.resumo.anexos++;
+            detranLog(`${meEsc(b.placa)} / ${meEsc(b.numeroAuto)}: boleto anexado no ícone de boleto da multa #${b.multaId}.`, 'text-success');
+            detranProgressoSalvar();
+        } catch(e){
+            detranPendencia(`${meEsc(b.placa)} / ${meEsc(b.numeroAuto)}: boleto não anexado (${meEsc(e.message)}). Anexe manualmente pelo ícone de boleto.`);
         }
     }
     await recarregarAnexosEmails();
@@ -1338,5 +1457,5 @@ function detranFinalizar(){
 if(typeof module !== 'undefined' && module.exports){
     module.exports = {detranNormAuto, detranDigitos, detranOrgaoDaInfracao, detranCodigoInfracao, detranEhDnit, detranDebitoDoAuto,
         detranSituacaoPg, detranPlanejar, detranRegistroNovaMulta, detranAssuntoComDnit, detranPlacaLiberada, detranSepararFrota, detranCortarRegistro, detranEhNaoIdentificacao,
-        detranProgressoNadaPendente, detranMontarHtmlRelatorio, detranTimeoutPdfMs};
+        detranProgressoNadaPendente, detranMontarHtmlRelatorio, detranTimeoutPdfMs, detranTimeoutBoletoMs};
 }

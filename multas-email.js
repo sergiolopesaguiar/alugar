@@ -42,7 +42,10 @@ const TIPOS_ANEXO = {
     outro: 'Outro documento',
     // Requerimentos por veículo (botões verdes ao lado do Renavam), anexados por multa.
     requerimento_infracao: 'Requerimento Infração',
-    requerimento_dnit: 'Requerimento Infração DNIT'
+    requerimento_dnit: 'Requerimento Infração DNIT',
+    // Boleto do débito no DETRAN (ícone próprio ao lado do Código de Barras,
+    // multas-boleto.js) - no máximo 1 por multa, sempre substituído.
+    boleto: 'Boleto'
 };
 
 // ====================================================================== funções puras
@@ -576,7 +579,7 @@ function desenharModalAnexos(msg, tipoMsg){
 
     const linhas = anexos.map(a => `
         <tr>
-            <td><span class="badge ${a.tipo === 'auto' ? 'bg-primary' : (a.tipo === 'requerimento' ? 'bg-info text-dark' : 'bg-secondary')}">${meEsc(TIPOS_ANEXO[a.tipo] || a.tipo)}</span></td>
+            <td><span class="badge ${a.tipo === 'auto' ? 'bg-primary' : (a.tipo === 'requerimento' ? 'bg-info text-dark' : (a.tipo === 'boleto' ? 'bg-warning text-dark' : 'bg-secondary'))}">${meEsc(TIPOS_ANEXO[a.tipo] || a.tipo)}</span></td>
             <td class="text-break">${meEsc(a.nome_arquivo)}</td>
             <td class="text-nowrap">${fmtTamanho(a.tamanho)}</td>
             <td class="text-nowrap">${new Date(a.atualizado_em || a.criado_em).toLocaleDateString('pt-BR')}</td>

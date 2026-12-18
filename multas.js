@@ -630,7 +630,7 @@ function renderizarLista(lista){
             <td>${dataLimiteFmt}</td>
             <td>${dataEmailFmt}</td>
             <td>${indicadaBadge}</td>
-            <td>${typeof iconeCodigoBarras === 'function' ? iconeCodigoBarras(m) : ''}${m.registro_pg_detran ?? ''}</td>
+            <td>${typeof iconeCodigoBarras === 'function' ? iconeCodigoBarras(m) : ''}${typeof iconeBoleto === 'function' ? iconeBoleto(m) : ''}${m.registro_pg_detran ?? ''}</td>
             <td>${m.cobranca_terceiro ?? ''}</td>
             <td>${m.observacao ?? ''}</td>
             <td>
