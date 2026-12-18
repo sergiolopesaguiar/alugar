@@ -123,6 +123,29 @@ function detranSituacaoPg(texto){
     return 'pendente';
 }
 
+// Classifica o texto de erro de uma placa em um dos status individuais
+// pedidos pelo Sérgio (2026-12-18): 'outra_uf' (DETRAN/SC confirmou que a
+// placa não é registrada em SC - via o prefixo que a Ponte DETRAN manda,
+// ver textoNaoEncontradoSC em detran-ponte.user.js), 'limite' (sintoma de
+// limitação de consultas do portal - o watchdog de 2 minutos sem resposta),
+// ou 'erro' (qualquer outro problema: CAPTCHA, instabilidade, veículo
+// protegido, placa divergente etc.) - sempre retentável, diferente de
+// 'outra_uf'.
+function detranClassificarErro(texto){
+    const t = String(texto || '');
+    if(/^N[ÃA]O REGISTRADO EM SC/i.test(t)) return 'outra_uf';
+    if(/n[ãa]o respondeu em \d+ minutos?/i.test(t)) return 'limite';
+    return 'erro';
+}
+
+// Um veículo conta como "concluído" (não entra mais na fila de retentativa)
+// quando foi consultado sem erro OU quando o DETRAN confirmou que não é
+// registrado em SC ('outra_uf') - pedido do Sérgio 2026-12-18: nunca tentar
+// de novo essa mesma placa no DETRAN-SC.
+function detranVeiculoConcluido(v){
+    return !!v && (!v.erro || v.tipoErro === 'outra_uf');
+}
+
 // Compara o dossiê com o sistema e diz o que fazer, sem gravar nada.
 //   veiculoId: id do veículo consultado
 //   multas:    TODAS as multas do sistema [{id, veiculo_id, numero_auto, registro_pg_detran, codigo_barras}]
@@ -353,7 +376,7 @@ function detranProgressoLimpar(){
 function detranProgressoNadaPendente(prog){
     if(!prog || !Array.isArray(prog.fila) || !prog.fila.length) return true;
     const porVeiculo = prog.porVeiculo || {};
-    return prog.fila.every(v => porVeiculo[v.placa] && !porVeiculo[v.placa].erro);
+    return prog.fila.every(v => detranVeiculoConcluido(porVeiculo[v.placa]));
 }
 
 // Devolve o progresso salvo só quando há de fato uma consulta interrompida
@@ -445,7 +468,7 @@ function detranAtualizarBotoesRetomar(){
     bR.classList.toggle('d-none', !prog);
     if(prog){
         const total = prog.fila.length;
-        const feitos = Object.values(prog.porVeiculo || {}).filter(v => v && !v.erro).length;
+        const feitos = Object.values(prog.porVeiculo || {}).filter(detranVeiculoConcluido).length;
         bC.title = `Retomar a consulta da frota de onde parou (${feitos} de ${total} placa(s) já concluída(s))`;
     }
 }
@@ -501,6 +524,68 @@ async function detranCarregarStatus(){
 }
 if(typeof window !== 'undefined' && typeof supabaseClient !== 'undefined') detranCarregarStatus();
 
+// ====================================================================== situação individual da consulta DETRAN (banco)
+// Pedido do Sérgio 2026-12-18: cada veículo guarda no banco (colunas
+// consulta_detran_status/_em/_detalhe de veiculos_terceiros, não só no
+// localStorage desta aba) a situação da última consulta: 'aguardando'
+// (nunca tentada ou reiniciada), 'sucesso', 'outra_uf', 'erro' ou 'limite'.
+// Isso sobrevive a reiniciar o navegador, internet cair, limite do DETRAN,
+// consulta interrompida manualmente ou até trocar de computador - o
+// localStorage (alugarDetranTerceirosProgresso) continua existindo em
+// paralelo só para dar continuidade fina (log, PDFs/boletos já baixados)
+// quando a consulta é retomada na MESMA aba/navegador.
+function detranStatusGravar(veiculoId, status, detalhe){
+    if(!veiculoId || typeof supabaseClient === 'undefined') return;
+    supabaseClient.from('veiculos_terceiros').update({
+        consulta_detran_status: status,
+        consulta_detran_em: new Date().toISOString(),
+        consulta_detran_detalhe: detalhe ? String(detalhe).slice(0, 500) : null
+    }).eq('id', veiculoId).then(() => {}, () => {});
+}
+
+// Lê do banco a situação atual de cada veículo da fila (fresca - não usa
+// cache) e separa em concluídos (sucesso/outra_uf - não entram de novo na
+// fila) e pendentes (aguardando/erro/limite - precisam ser (re)consultados).
+async function detranStatusResumoDb(fila){
+    if(!fila || !fila.length || typeof supabaseClient === 'undefined') return null;
+    try {
+        const {data, error} = await supabaseClient.from('veiculos_terceiros')
+            .select('id, consulta_detran_status, consulta_detran_detalhe')
+            .in('id', fila.map(v => v.id));
+        if(error) return null;
+        const porId = new Map((data || []).map(v => [v.id, v]));
+        const concluidos = [], pendentes = [];
+        fila.forEach(v => {
+            const status = porId.get(v.id)?.consulta_detran_status || 'aguardando';
+            (['sucesso', 'outra_uf'].includes(status) ? concluidos : pendentes).push(v);
+        });
+        return {total: fila.length, concluidos, pendentes, porId};
+    } catch(e){ return null; }
+}
+
+// "Consultar todos novamente": zera a situação de todo mundo (inclusive
+// 'outra_uf' - é o momento certo para reconferir, por exemplo depois de
+// corrigir um Renavam cadastrado errado).
+async function detranStatusResetarTodos(fila){
+    if(!fila || !fila.length || typeof supabaseClient === 'undefined') return;
+    try {
+        await supabaseClient.from('veiculos_terceiros').update({
+            consulta_detran_status: 'aguardando', consulta_detran_em: null, consulta_detran_detalhe: null
+        }).in('id', fila.map(v => v.id));
+    } catch(e){}
+}
+
+// Mesma coisa, mas para todos os veículos ativos com Renavam de uma vez
+// (usado por "Reiniciar consulta", que não tem a lista da fila em mãos).
+async function detranStatusResetarTodosAtivos(){
+    if(typeof supabaseClient === 'undefined') return;
+    try {
+        await supabaseClient.from('veiculos_terceiros').update({
+            consulta_detran_status: 'aguardando', consulta_detran_em: null, consulta_detran_detalhe: null
+        }).eq('situacao', 'ativo').not('renavam', 'is', null);
+    } catch(e){}
+}
+
 if(typeof filtrarPorPlaca === 'function' && !filtrarPorPlaca.__detran){
     const orig = filtrarPorPlaca;
     const novo = function(){ const r = orig.apply(this, arguments); detranAtualizarBotao(); return r; };
@@ -549,7 +634,10 @@ function detranDesenhar(){
     const porVeiculoHtml = lote ? (x.filaOriginal || x.fila).map(v => {
         const p = x.porVeiculo[v.placa];
         const st = !p ? (v.placa === placaAtualUi && !['fim', 'erro'].includes(x.fase) ? '<span class="text-primary">consultando...</span>' : '<span class="text-muted">aguardando</span>')
-            : (p.erro ? `<span class="text-danger">${meEsc(p.erro)}</span>` : `${p.encontradas} em aberto · ${p.boletos} boleto(s) · ${p.novas} nova(s) · ${p.codigos} código(s)`);
+            : (p.tipoErro === 'outra_uf' ? '<span class="text-warning">🏳️ veículo de outra UF</span>'
+                : p.erro ? `<span class="text-danger">${meEsc(p.erro)}</span>`
+                : p.encontradas != null ? `${p.encontradas} em aberto · ${p.boletos} boleto(s) · ${p.novas} nova(s) · ${p.codigos} código(s)`
+                : '<span class="text-success">✓ consultado (rodada anterior)</span>');
         return `<tr><td>${meEsc(v.placa)}</td><td>${st}</td></tr>`;
     }).join('') : '';
 
@@ -1017,23 +1105,54 @@ function detranAnexarAgoraSePossivel(){
 }
 
 // Clique no botão "Consultar DETRAN".
-function consultarDetran(){
+async function consultarDetran(){
 
     const placa = document.getElementById('filtroPlaca')?.value || '';
-    let fila, fora = null;
+    let fila, fora = null, filaCompleta, statusDbContinuando = null;
     if(placa){
         const veic = (veiculosCache || []).find(v => v.placa === placa);
         if(!veic){ alert('Veículo não encontrado.'); return; }
         if(!detranPlacaLiberada(placa)){ alert(`Consultar DETRAN está em fase de teste, liberado só para: ${DETRAN_PLACAS_LIBERADAS.join(', ')}.`); return; }
         if(!veic.renavam){ alert('Este veículo não tem Renavam cadastrado - o DETRAN exige placa + Renavam.'); return; }
         fila = [veic];
+        filaCompleta = fila;
     } else {
         if(!detranStatusVeiculos){ detranCarregarStatus(); alert('Carregando a situação dos veículos de terceiros (ativo/inativo)... clique de novo em alguns segundos.'); return; }
         fora = detranSepararFrota((veiculosCache || []).filter(v => detranPlacaLiberada(v.placa))
             .map(v => Object.assign({}, v, {situacao: v.situacao || detranStatusVeiculos.get(v.placa) || ''})));
         fila = fora.consultar;
+        filaCompleta = fila;
         if(fila.length === 0){ alert('Nenhum veículo de terceiro ativo com Renavam para consultar.'); return; }
-        if(!confirm(`Consultar no DETRAN os ${fila.length} veículos de terceiros ativos com Renavam?\n\nLeva cerca de 15 a 30 segundos por placa. Infrações novas são cadastradas e códigos de barras inseridos; e-mails só são enviados depois, quando você clicar em ENVIAR em cada um.${fora.semRenavam.length ? `\n\nSem Renavam (não serão consultados): ${fora.semRenavam.map(v => v.placa).join(', ')}` : ''}`)) return;
+
+        // Pedido do Sérgio 2026-12-18: clicar em "Consultar DETRAN" de novo não
+        // pode voltar a consultar todo mundo do zero quando já existe uma
+        // consulta anterior interrompida - a situação de cada veículo (banco:
+        // consulta_detran_status) é quem decide isso, não só o localStorage
+        // desta aba, pra sobreviver mesmo trocando de computador/navegador.
+        const statusDb = await detranStatusResumoDb(fila);
+        const temPendenciaDb = !!(statusDb && statusDb.concluidos.length > 0 && statusDb.pendentes.length > 0);
+        if(temPendenciaDb){
+            const escolha = await detranAbrirEscolhaRetomar(statusDb.total, statusDb.concluidos.length, statusDb.pendentes.length);
+            if(!escolha) return;
+            if(escolha === 'continuar'){
+                if(detranProgressoPendente()){ detranContinuarConsulta(); return; }
+                // Sem progresso salvo nesta aba (navegador trocado/limpo) -
+                // continua só com base no banco: fila reduzida aos pendentes,
+                // seguindo o fluxo normal abaixo (nada do que já foi gravado -
+                // multas, códigos, anexos, e-mails - é perdido ou refeito).
+                fila = statusDb.pendentes;
+                statusDbContinuando = statusDb;
+            } else {
+                // 'tudo': reconsulta a frota inteira, inclusive os já
+                // concluídos (e os de outra UF - é o momento certo pra
+                // reconferir, ex. depois de corrigir um Renavam errado).
+                if(!confirm(`Consultar no DETRAN todos os ${fila.length} veículos de terceiros ativos com Renavam de novo, do início?\n\nOs dados já gravados (multas, códigos de barras, documentos anexados e e-mails enviados) NÃO são apagados - só o controle de quem já foi consultado é zerado.`)) return;
+                detranProgressoLimpar();
+                await detranStatusResetarTodos(fila);
+            }
+        } else {
+            if(!confirm(`Consultar no DETRAN os ${fila.length} veículos de terceiros ativos com Renavam?\n\nLeva cerca de 15 a 30 segundos por placa. Infrações novas são cadastradas e códigos de barras inseridos; e-mails só são enviados depois, quando você clicar em ENVIAR em cada um.${fora.semRenavam.length ? `\n\nSem Renavam (não serão consultados): ${fora.semRenavam.map(v => v.placa).join(', ')}` : ''}`)) return;
+        }
     }
     if(detranExec && !['fim', 'erro'].includes(detranExec.fase) && !confirm('Já existe uma consulta em andamento. Começar de novo?')) return;
 
@@ -1050,10 +1169,21 @@ function consultarDetran(){
 
     const base = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
     detranExec = {
-        base, id: base + '-0', fila, filaOriginal: fila, atual: 0, janela, ack: false, fase: 'consultando',
+        base, id: base + '-0', fila, filaOriginal: filaCompleta, atual: 0, janela, ack: false, fase: 'consultando',
         log: [], novas: [], boletos: [], pdfsAuto: [], anexoPromise: null, boletosDaPlacaAtual: [], pdfsAutoDaPlacaAtual: [], aviso: null, porVeiculo: {}, parado: false, geral: !placa, iniciadoEm: new Date().toISOString(),
         resumo: {encontradas: 0, boletos: 0, novas: 0, codigos: 0, anexos: 0, emails: 0, pendencias: [], em: null}
     };
+    if(statusDbContinuando){
+        // Preenche os já concluídos (rodada anterior, sem detalhe salvo aqui -
+        // só o essencial pra não serem recontados nem retentados).
+        statusDbContinuando.concluidos.forEach(v => {
+            const s = statusDbContinuando.porId.get(v.id);
+            detranExec.porVeiculo[v.placa] = s && s.consulta_detran_status === 'outra_uf'
+                ? {erro: s.consulta_detran_detalhe || 'Veículo de outra UF.', tipoErro: 'outra_uf'}
+                : {sucesso: true};
+        });
+        detranLog(`Consulta retomada pelo banco (sem progresso salvo nesta aba): ${fila.length} de ${filaCompleta.length} placa(s) restante(s).`, 'text-primary');
+    }
     if(fora){
         fora.semRenavam.forEach(v => detranPendencia(`${meEsc(v.placa)}: sem Renavam no cadastro - não consultado.`));
         if(fora.vendidos.length) detranLog(`Inativos não consultados: ${fora.vendidos.map(v => meEsc(v.placa)).join(', ')}.`, 'text-muted');
@@ -1063,6 +1193,41 @@ function consultarDetran(){
     mostrarModal(detranModal());
     detranIniciarVeiculo();
     detranArmarAvisoPonte();
+}
+
+// Modal simples (pedido do Sérgio 2026-12-18) com as duas opções - mostrado
+// ao clicar "Consultar DETRAN" quando já existe uma consulta anterior da
+// frota com placas concluídas E placas pendentes no banco. Devolve uma
+// Promise: 'continuar' | 'tudo' | null (cancelou/fechou).
+function detranAbrirEscolhaRetomar(total, feitos, faltam){
+    return new Promise(resolve => {
+        const el = garantirModal('modalDetranEscolha', 'modal-sm');
+        el.setAttribute('data-bs-backdrop', 'static');
+        let resolvido = false;
+        const finalizar = valor => {
+            if(resolvido) return;
+            resolvido = true;
+            esconderModal(el);
+            resolve(valor);
+        };
+        el.addEventListener('hidden.bs.modal', () => finalizar(null), {once: true});
+        el.querySelector('.modal-content').innerHTML = `
+            <div class="modal-header">
+                <h5 class="modal-title"><i class="bi bi-search"></i> Consulta DETRAN/SC da frota</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <p>Já existe uma consulta anterior: <b>${feitos}</b> de <b>${total}</b> veículo(s) já concluído(s) - faltam <b>${faltam}</b>.</p>
+                <p class="mb-0">Como deseja continuar?</p>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-success" id="btnDetranEscolhaContinuar"><i class="bi bi-play-fill"></i> Continuar de onde parou (${faltam})</button>
+                <button type="button" class="btn btn-outline-secondary" id="btnDetranEscolhaTudo"><i class="bi bi-arrow-counterclockwise"></i> Consultar todos novamente (${total})</button>
+            </div>`;
+        el.querySelector('#btnDetranEscolhaContinuar').onclick = () => finalizar('continuar');
+        el.querySelector('#btnDetranEscolhaTudo').onclick = () => finalizar('tudo');
+        mostrarModal(el);
+    });
 }
 
 // Mensagem de ajuda quando a aba do DETRAN não confirma em 12s (ponte não
@@ -1090,7 +1255,7 @@ function detranContinuarConsulta(){
     if(detranExec && detranExec.geral && !['fim', 'erro'].includes(detranExec.fase) && !confirm('Já existe uma consulta em andamento nesta aba. Continuar mesmo assim?')) return;
 
     const porVeiculo = prog.porVeiculo || {};
-    const pendentes = prog.fila.filter(v => !(porVeiculo[v.placa] && !porVeiculo[v.placa].erro));
+    const pendentes = prog.fila.filter(v => !detranVeiculoConcluido(porVeiculo[v.placa]));
 
     detranLimparTimers();
     let janela = null;
@@ -1142,9 +1307,10 @@ function detranContinuarConsulta(){
 // "Reiniciar consulta": descarta o progresso salvo (não apaga nada já
 // gravado no sistema - multas, códigos, anexos e e-mails continuam como
 // estão) e consulta a frota inteira de novo, do zero. Pede confirmação.
-function detranReiniciarConsulta(){
-    if(!confirm('Reiniciar a consulta: todos os veículos ativos com Renavam serão consultados de novo no DETRAN, do início.\n\nOs dados já gravados (multas, códigos de barras, documentos anexados e e-mails enviados) NÃO são apagados - só o controle de quais placas já foram consultadas é descartado.\n\nContinuar?')) return;
+async function detranReiniciarConsulta(){
+    if(!confirm('Reiniciar a consulta: todos os veículos ativos com Renavam serão consultados de novo no DETRAN, do início (inclusive os que já tinham dado "veículo de outra UF").\n\nOs dados já gravados (multas, códigos de barras, documentos anexados e e-mails enviados) NÃO são apagados - só o controle de quais placas já foram consultadas é descartado.\n\nContinuar?')) return;
     detranProgressoLimpar();
+    await detranStatusResetarTodosAtivos();
     consultarDetran();
 }
 
@@ -1162,10 +1328,21 @@ function detranVeiculoComErro(texto){
     const x = detranExec;
     if(!x || ['fim', 'erro'].includes(x.fase)) return;
     const v = x.fila[x.atual];
-    if(x.porVeiculo[v.placa] && !x.porVeiculo[v.placa].erro && x.fase !== 'consultando') return;
-    x.porVeiculo[v.placa] = {erro: texto};
-    detranPendencia(`${meEsc(v.placa)}: ${meEsc(texto)}`);
-    detranLog(`${meEsc(v.placa)}: ${meEsc(texto)}`, 'text-danger');
+    if(x.porVeiculo[v.placa] && detranVeiculoConcluido(x.porVeiculo[v.placa]) && x.fase !== 'consultando') return;
+    const tipoErro = detranClassificarErro(texto);
+    x.porVeiculo[v.placa] = {erro: texto, tipoErro};
+    detranStatusGravar(v.id, tipoErro, texto);
+    if(tipoErro === 'outra_uf'){
+        // Pedido do Sérgio 2026-12-18: não interrompe a consulta geral, não
+        // tenta de novo esta placa (detranVeiculoConcluido trata 'outra_uf'
+        // como concluído) e entra destacado nas pendências, para consultar no
+        // DETRAN do estado correspondente.
+        detranPendencia(`🏳️ <b>${meEsc(v.placa)}: veículo de outra UF</b> - ${meEsc(texto)} Não será tentado de novo no DETRAN/SC; consulte no DETRAN do estado correspondente.`);
+        detranLog(`${meEsc(v.placa)}: veículo de outra UF - pulando para a próxima placa.`, 'text-warning');
+    } else {
+        detranPendencia(`${meEsc(v.placa)}: ${meEsc(texto)}`);
+        detranLog(`${meEsc(v.placa)}: ${meEsc(texto)}`, 'text-danger');
+    }
     detranProximoVeiculo();
 }
 
@@ -1219,6 +1396,10 @@ async function detranProcessarDados(d){
     x.resumo.encontradas += pv.encontradas;
     x.resumo.boletos += pv.boletos;
     detranLog(`${meEsc(placa)}: dossiê lido (gerado em ${meEsc(d.dataGeracao || '?')}) - ${infracoes.length} infração(ões) em aberto, ${debitos.length} débito(s).`);
+    // Dossiê lido com sucesso para esta placa = "Consultado com sucesso" no
+    // banco (independe de PDF/boleto ainda não terem sido baixados/anexados -
+    // isso é tratado à parte, via pendências de anexo manual).
+    detranStatusGravar(veiculo.id, 'sucesso', null);
 
     // Base atual do sistema (todas as multas, para não duplicar pelo número do auto).
     const {data: multas, error} = await supabaseClient.from('multas_terceiros').select('id, veiculo_id, numero_auto, registro_pg_detran, codigo_barras');
@@ -1643,8 +1824,8 @@ function detranFinalizar(){
     x.novas.filter(n => n.id && !n.emailEnviado && !n.semEmail).forEach(n => {
         detranPendencia(`${meEsc(n.placa)} / ${meEsc(n.registro.numero_auto)}: e-mail ainda não enviado (use o envelope na linha da multa #${n.id}).`);
     });
-    if(x.geral && Object.values(x.porVeiculo).filter(v => v && !v.erro).length < totalFrota){
-        const faltam = totalFrota - Object.values(x.porVeiculo).filter(v => v && !v.erro).length;
+    if(x.geral && Object.values(x.porVeiculo).filter(detranVeiculoConcluido).length < totalFrota){
+        const faltam = totalFrota - Object.values(x.porVeiculo).filter(detranVeiculoConcluido).length;
         detranPendencia(`Consulta incompleta: ${faltam} placa(s) ainda não consultada(s) com sucesso (erro, tempo esgotado ou não tentada). Use "Continuar consulta" para retomar.`);
     }
     detranRegistrarResumo();
