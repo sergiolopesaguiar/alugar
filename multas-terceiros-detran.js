@@ -657,7 +657,7 @@ function detranDesenhar(){
     // com pouca gente faltando, continua no modo "frota" (Parar/Continuar/
     // Reiniciar, tabela por placa), mesmo que sobre só 1 veículo pendente.
     const lote = !!x.geral && (x.filaOriginal || x.fila).length > 1;
-    const linhasLog = x.log.slice(-300).map(l => `<div class="small ${l.cls || ''}">${meEsc(l.hora)} – ${l.html}</div>`).join('');
+    const linhasLog = x.log.slice(-300).slice().reverse().map(l => `<div class="small ${l.cls || ''}">${meEsc(l.hora)} – ${l.html}</div>`).join('');
     const pend = r.pendencias.map(p => `<li>${p}</li>`).join('');
     const novasHtml = x.novas.map(n => `
         <tr>
