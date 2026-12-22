@@ -137,12 +137,33 @@ function listaPorExtenso(itens){
     return itens.slice(0, -1).join(', ') + ' e ' + itens[itens.length - 1];
 }
 
-// itens: [{placa, infracao, valor, prazo}] (prazo em ISO)
+// Multa por NÃO IDENTIFICAÇÃO DO INFRATOR (NIC): regra do Sérgio (2026-12-22),
+// exclusiva da aba Multas - Carros de Terceiros. Sem condutor a indicar, então
+// o e-mail é só o auto de infração, sem requerimento, ficha de indicação,
+// assinatura/cópia da carteira, prazo de devolução nem a regra dos 10 dias de
+// antecedência. Reaproveita o detector já usado na consulta DETRAN
+// (multas-terceiros-detran.js, função detranEhNaoIdentificacao - mesmo texto,
+// "MULTA POR NÃO IDENTIF.DO INFRATOR" / "...IDENTIFICAÇÃO DO INFRATOR"), com
+// um fallback local equivalente caso esse script não tenha carregado ainda.
+// A descrição fica sempre em multa.observacao.
+function ehInfracaoNaoIdentificacao(observacao){
+    if(typeof detranEhNaoIdentificacao === 'function') return detranEhNaoIdentificacao(observacao);
+    const t = String(observacao || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/\s+/g, ' ');
+    return /MULTA POR NAO IDENTIF/.test(t);
+}
+
+// itens: [{placa, infracao, valor, prazo, naoIdentificacao}] (prazo em ISO)
 function montarAssuntoEmail(itens){
     const placas = [...new Set(itens.map(i => i.placa || 'sem placa'))];
     const infracoes = itens.map(i => i.infracao || 'sem número');
+    const todasNIC = itens.length > 0 && itens.every(i => i.naoIdentificacao);
     if(itens.length === 1){
-        return `Indicação de condutor – Veículo ${placas[0]} – Infração ${infracoes[0]}`;
+        return todasNIC
+            ? `Multa por não identificação do infrator – Veículo ${placas[0]} – Infração ${infracoes[0]}`
+            : `Indicação de condutor – Veículo ${placas[0]} – Infração ${infracoes[0]}`;
+    }
+    if(todasNIC){
+        return `Multas por não identificação do infrator – Veículo${placas.length > 1 ? 's' : ''} ${placas.join(', ')} – Infrações ${infracoes.join(', ')}`;
     }
     return `Indicação de condutor – Veículo${placas.length > 1 ? 's' : ''} ${placas.join(', ')} – Infrações ${infracoes.join(', ')}`;
 }
@@ -153,6 +174,25 @@ function montarTextoEmail(itens){
         'Enviar as impressões originais e a cópia da carteira de motorista.'
     ];
 
+    const nic = itens.filter(i => i.naoIdentificacao);
+    const normais = itens.filter(i => !i.naoIdentificacao);
+
+    // Uma única multa por não identificação do infrator: texto fixo da regra.
+    if(itens.length === 1 && nic.length === 1){
+        const i = itens[0];
+        return [
+            'Olá!',
+            '',
+            'Segue em anexo o auto de infração do veículo por não identificação do infrator.',
+            '',
+            `Valor da multa: R$ ${meFmtValor(i.valor)}.`,
+            '',
+            'Atenciosamente,',
+            'Alugar Veículos'
+        ].join('\n');
+    }
+
+    // Uma única multa normal: texto de sempre (inalterado).
     if(itens.length === 1){
         const i = itens[0];
         return [
@@ -171,22 +211,72 @@ function montarTextoEmail(itens){
         ].join('\n');
     }
 
-    const total = itens.reduce((s, i) => s + (Number(i.valor) || 0), 0);
-    const linhas = itens.map(i =>
+    // Lote só com multas por não identificação do infrator.
+    if(nic.length && normais.length === 0){
+        const totalNic = nic.reduce((s, i) => s + (Number(i.valor) || 0), 0);
+        const linhasNic = nic.map(i => `- Veículo ${i.placa || 'sem placa'} – Infração ${i.infracao || 'sem número'} – Valor: R$ ${meFmtValor(i.valor)}`);
+        return [
+            'Olá!',
+            '',
+            'Seguem em anexo os autos de infração dos veículos abaixo, por não identificação do infrator:',
+            '',
+            ...linhasNic,
+            '',
+            `Valor total das multas: R$ ${meFmtValor(Math.round(totalNic * 100) / 100)}.`,
+            '',
+            'Atenciosamente,',
+            'Alugar Veículos'
+        ].join('\n');
+    }
+
+    // Lote só com multas normais: texto de sempre (inalterado).
+    if(nic.length === 0){
+        const total = itens.reduce((s, i) => s + (Number(i.valor) || 0), 0);
+        const linhas = itens.map(i =>
+            `- Veículo ${i.placa || 'sem placa'} – Infração ${i.infracao || 'sem número'} – Valor: R$ ${meFmtValor(i.valor)} – Enviar até: ${i.prazo ? meFmtData(i.prazo) : '[PRAZO NÃO DEFINIDO]'}`);
+
+        return [
+            'Olá!',
+            '',
+            'Seguem em anexo os autos de infração e os requerimentos de indicação do condutor das infrações abaixo:',
+            '',
+            ...linhas,
+            '',
+            `Valor total das multas: R$ ${meFmtValor(Math.round(total * 100) / 100)}.`,
+            '',
+            ...rodape,
+            '',
+            'Enviar até o prazo indicado para cada infração.',
+            '',
+            'Atenciosamente,',
+            'Alugar Veículos'
+        ].join('\n');
+    }
+
+    // Lote misto: separa claramente as multas por não identificação do
+    // infrator (só o auto, sem requerimento/prazo) das demais (regra normal).
+    const totalNic = nic.reduce((s, i) => s + (Number(i.valor) || 0), 0);
+    const linhasNic = nic.map(i => `- Veículo ${i.placa || 'sem placa'} – Infração ${i.infracao || 'sem número'} – Valor: R$ ${meFmtValor(i.valor)}`);
+    const totalNormais = normais.reduce((s, i) => s + (Number(i.valor) || 0), 0);
+    const linhasNormais = normais.map(i =>
         `- Veículo ${i.placa || 'sem placa'} – Infração ${i.infracao || 'sem número'} – Valor: R$ ${meFmtValor(i.valor)} – Enviar até: ${i.prazo ? meFmtData(i.prazo) : '[PRAZO NÃO DEFINIDO]'}`);
 
     return [
         'Olá!',
         '',
-        'Seguem em anexo os autos de infração e os requerimentos de indicação do condutor das infrações abaixo:',
+        'Este e-mail reúne infrações de dois tipos diferentes:',
         '',
-        ...linhas,
+        'Por não identificação do infrator (segue somente o auto de infração, sem requerimento):',
+        ...linhasNic,
+        `Valor: R$ ${meFmtValor(Math.round(totalNic * 100) / 100)}.`,
         '',
-        `Valor total das multas: R$ ${meFmtValor(Math.round(total * 100) / 100)}.`,
+        'Com indicação de condutor (seguem o auto de infração e o requerimento):',
+        ...linhasNormais,
+        `Valor: R$ ${meFmtValor(Math.round(totalNormais * 100) / 100)}.`,
         '',
         ...rodape,
         '',
-        'Enviar até o prazo indicado para cada infração.',
+        'Para as infrações com indicação de condutor, enviar até o prazo indicado para cada uma.',
         '',
         'Atenciosamente,',
         'Alugar Veículos'
@@ -829,9 +919,19 @@ function requerimentoUsadoAntes(reenvio, multaId){
 
 function abrirEscolhaRequerimentos(multaIds, reenvio){
     const multas = multaIds.map(multaPorId).filter(Boolean);
+
+    // Multa por não identificação do infrator: não há condutor a indicar, logo
+    // não há requerimento a escolher. Se o lote for só desse tipo, pula esta
+    // tela e vai direto para o e-mail (prepararEmail já filtra os anexos).
+    if(multas.length && multas.every(m => ehInfracaoNaoIdentificacao(m.observacao))){
+        prepararEmail(multas.map(m => m.id), reenvio, {});
+        return;
+    }
+
     escolhaRequerimentoPendente = {multaIds: multas.map(m => m.id), reenvio: reenvio || null};
     const el = garantirModal('modalEscolhaRequerimento', 'modal-lg');
     const linhas = multas.map(m => {
+        const nic = ehInfracaoNaoIdentificacao(m.observacao);
         const qtdClipe = (anexosPorMulta.get(m.id) || []).length;
         const padrao = requerimentoUsadoAntes(reenvio, m.id) ?? 'infracao';
         const opcoes = OPCOES_REQUERIMENTO.map(([v, rotulo]) => {
@@ -843,7 +943,7 @@ function abrirEscolhaRequerimentos(multaIds, reenvio){
             <td>${meEsc(m.veiculos_terceiros?.placa || '')}</td>
             <td>${meEsc(m.numero_auto || '#' + m.id)}</td>
             <td>${qtdClipe ? `<span class="text-success"><i class="bi bi-paperclip"></i> ${qtdClipe} PDF${qtdClipe > 1 ? 's' : ''}</span>` : '<span class="text-danger"><i class="bi bi-exclamation-triangle"></i> sem anexo</span>'}</td>
-            <td style="min-width:240px"><select class="form-select form-select-sm sel-req-multa" data-multa="${m.id}">${opcoes}</select></td>
+            <td style="min-width:240px">${nic ? '<span class="text-muted small"><i class="bi bi-slash-circle"></i> não identificação do infrator – sem requerimento</span>' : `<select class="form-select form-select-sm sel-req-multa" data-multa="${m.id}">${opcoes}</select>`}</td>
         </tr>`;
     }).join('');
     const semClipe = multas.filter(m => !(anexosPorMulta.get(m.id) || []).length);
@@ -918,8 +1018,11 @@ function prepararEmail(multaIds, reenvio, escolhas){
         reenvioDe: reenvio ? reenvio.id : null,
         textoEditado: false,
         itens: multas.map(m => {
+            const nic = ehInfracaoNaoIdentificacao(m.observacao);
             const anterior = reenvio && (reenvio.itens || []).find(i => Number(i.multa_id) === m.id);
-            const prazoAuto = calcularPrazoIndicacao(m.data_limite_defesa);
+            // Multa por não identificação do infrator: sem prazo de indicação
+            // (não há condutor a indicar), então nem calcula o prazo automático.
+            const prazoAuto = nic ? null : calcularPrazoIndicacao(m.data_limite_defesa);
             return {
                 multa_id: m.id,
                 placa: m.veiculos_terceiros?.placa || '',
@@ -927,7 +1030,8 @@ function prepararEmail(multaIds, reenvio, escolhas){
                 valor: m.valor,
                 data_limite: m.data_limite_defesa || null,
                 prazoAuto,
-                prazo: prazoAuto && !prazoJaPassou(prazoAuto, hoje) ? prazoAuto : (anterior?.prazo && !prazoJaPassou(anterior.prazo, hoje) ? anterior.prazo : prazoAuto)
+                prazo: nic ? null : (prazoAuto && !prazoJaPassou(prazoAuto, hoje) ? prazoAuto : (anterior?.prazo && !prazoJaPassou(anterior.prazo, hoje) ? anterior.prazo : prazoAuto)),
+                naoIdentificacao: nic
             };
         })
     };
@@ -936,10 +1040,14 @@ function prepararEmail(multaIds, reenvio, escolhas){
     envioAtual.semClipe = [];
     envioAtual.requerimentoFaltando = [];
     multas.forEach(m => {
-        const doClipe = anexosPorMulta.get(m.id) || [];
+        // Multa por não identificação do infrator: só o auto de infração vai
+        // anexado (nunca o requerimento), mesmo que uma escolha tenha vindo
+        // pronta (ex.: fluxo da consulta DETRAN, que não passa por esta tela).
+        const nic = ehInfracaoNaoIdentificacao(m.observacao);
+        const doClipe = (anexosPorMulta.get(m.id) || []).filter(a => !nic || a.tipo === 'auto');
         if(doClipe.length === 0) envioAtual.semClipe.push(m);
         doClipe.forEach(a => anexos.push(Object.assign({}, a, {infracao: m.numero_auto})));
-        const tipoReq = escolhas ? escolhas[m.id] : null;
+        const tipoReq = nic ? null : (escolhas ? escolhas[m.id] : null);
         if(tipoReq){
             const reg = requerimentoDoVeiculo(m.veiculo_id, tipoReq);
             if(reg){
@@ -985,7 +1093,7 @@ function prepararEmail(multaIds, reenvio, escolhas){
                     <input id="emailCc" class="form-control form-control-sm" value="${meEsc(cc)}">
                 </div>
             </div>
-            <label class="form-label mb-0 small">Infrações e prazo para o proprietário devolver os documentos (${DIAS_ANTECEDENCIA_INDICACAO} dias corridos antes da data limite para indicação)</label>
+            <label class="form-label mb-0 small">${envioAtual.itens.every(i => i.naoIdentificacao) ? 'Infrações (multa por não identificação do infrator - sem prazo de indicação)' : `Infrações e prazo para o proprietário devolver os documentos (${DIAS_ANTECEDENCIA_INDICACAO} dias corridos antes da data limite para indicação)`}</label>
             <div class="table-responsive mb-2">
                 <table class="table table-sm align-middle mb-0">
                     <thead><tr><th>Placa</th><th>Infração</th><th class="text-end">Valor</th><th>Limite indicação (oficial)</th><th>Prazo no e-mail</th><th></th></tr></thead>
@@ -1024,6 +1132,18 @@ function prepararEmail(multaIds, reenvio, escolhas){
 function desenharItensEmail(){
     const hoje = meDataLocalIso();
     document.getElementById('emailItens').innerHTML = envioAtual.itens.map((i, idx) => {
+        // Multa por não identificação do infrator: não há prazo de indicação
+        // (não há condutor a indicar) - mostra sem a coluna de data/entrada.
+        if(i.naoIdentificacao){
+            return `
+        <tr>
+            <td>${meEsc(i.placa)}</td>
+            <td>${meEsc(i.infracao)}</td>
+            <td class="text-end text-nowrap">R$ ${meFmtValor(i.valor)}</td>
+            <td colspan="2" class="small text-muted">Não identificação do infrator - sem prazo de indicação (só o auto de infração é enviado)</td>
+            <td class="small"><span class="badge bg-info text-dark">NIC</span></td>
+        </tr>`;
+        }
         const vencido = prazoJaPassou(i.prazo, hoje);
         const semPrazo = !i.prazo;
         return `
@@ -1073,7 +1193,7 @@ function atualizarAvisosEmail(){
     const hoje = meDataLocalIso();
     const avisos = [];
     const vencidos = envioAtual.itens.filter(i => prazoJaPassou(i.prazo, hoje));
-    const semPrazo = envioAtual.itens.filter(i => !i.prazo);
+    const semPrazo = envioAtual.itens.filter(i => !i.naoIdentificacao && !i.prazo);
     if(!envioAtual.empresa) avisos.push(['warning', 'Este veículo não está cadastrado (ou foi excluído) em "Cadastrar veículo de terceiro". Informe o destinatário manualmente.']);
     else if(envioAtual.empresa.emails.length === 0) avisos.push(['warning', `O proprietário ${meEsc(envioAtual.empresa.nome)} não tem e-mail cadastrado. Edite o veículo em "Cadastrar veículo de terceiro" e informe o e-mail do proprietário, ou informe o destinatário manualmente aqui.`]);
     if(vencidos.length) avisos.push(['danger', `<i class="bi bi-exclamation-triangle"></i> O prazo calculado já passou para: ${vencidos.map(i => meEsc(i.infracao || i.placa) + ' (' + meFmtData(i.prazo) + ')').join(', ')}. Ajuste a data na tabela abaixo antes de enviar (ou envie assim mesmo, se for o caso).`]);
@@ -1108,7 +1228,7 @@ async function enviarEmailPreparado(){
     if(invalidos.length){ alert('E-mail(s) inválido(s): ' + invalidos.join(', ')); return; }
     if(!assunto){ alert('Informe o assunto.'); return; }
     if(!texto.trim()){ alert('A mensagem está vazia.'); return; }
-    if(envioAtual.itens.some(i => !i.prazo) && !confirm('Há infração sem prazo definido. Enviar assim mesmo?')) return;
+    if(envioAtual.itens.some(i => !i.naoIdentificacao && !i.prazo) && !confirm('Há infração sem prazo definido. Enviar assim mesmo?')) return;
     if(envioAtual.itens.some(i => prazoJaPassou(i.prazo, hoje)) && !confirm('Há prazo que já passou. Enviar assim mesmo, sem ajustar?')) return;
     if(anexosSel.length === 0 && !confirm('Nenhum documento será anexado. Enviar assim mesmo?')) return;
     const total = anexosSel.reduce((s, a) => s + (Number(a.tamanho) || 0), 0);
@@ -1239,5 +1359,5 @@ function reenviarEmail(emailId, multaId, mesmoEnvio){
 // Exporta as funções puras para os testes em Node (no navegador não faz nada).
 if(typeof module !== 'undefined' && module.exports){
     module.exports = {calcularPrazoIndicacao, prazoJaPassou, meDataLocalIso, meSomarDias, meFmtData, meFmtValor, separarEmails, emailValidoMe,
-        empresaResponsavelNaData, montarAssuntoEmail, montarTextoEmail, nomesAnexosEmail, montarMime, codificarCabecalho, arquivoEhPdf};
+        empresaResponsavelNaData, montarAssuntoEmail, montarTextoEmail, nomesAnexosEmail, montarMime, codificarCabecalho, arquivoEhPdf, ehInfracaoNaoIdentificacao};
 }

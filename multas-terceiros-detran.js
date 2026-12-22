@@ -668,7 +668,7 @@ function detranDesenhar(){
             <td>${n.registro.data_limite_defesa ? meFmtData(n.registro.data_limite_defesa) : '<span class="text-danger">sem data</span>'}</td>
             <td>${n.id ? '<i class="bi bi-check-circle text-success"></i> #' + n.id : (n.erro ? '<span class="text-danger">' + meEsc(n.erro) + '</span>' : '...')}</td>
             <td>${n.anexado ? '<i class="bi bi-paperclip text-success"></i> anexado' : (n.pdf ? 'PDF baixado' : (n.pdfErro ? '<span class="text-danger">' + meEsc(n.pdfErro) + '</span>' : '...'))}</td>
-            <td>${n.semEmail && !n.emailEnviado ? '<span class="text-muted" title="Multa por não identificação do infrator: e-mail não é enviado (regra)"><i class="bi bi-envelope-slash"></i> não enviar (NIC)</span>' : n.emailEnviado ? '<i class="bi bi-envelope-check text-success"></i> enviado' : (n.id && ['aguardando-email', 'fim'].includes(x.fase) ? `<button class="btn btn-sm btn-outline-primary py-0" onclick="detranAbrirEmail(${n.id})"><i class="bi bi-envelope"></i> preparar</button>` : '')}</td>
+            <td>${n.emailEnviado ? '<i class="bi bi-envelope-check text-success"></i> enviado' + (n.semEmail ? ' <span class="badge bg-info text-dark" title="Multa por não identificação do infrator: e-mail simplificado, só com o auto de infração">NIC</span>' : '') : (n.id && ['aguardando-email', 'fim'].includes(x.fase) ? `<button class="btn btn-sm btn-outline-primary py-0" onclick="detranAbrirEmail(${n.id})"><i class="bi bi-envelope"></i> preparar${n.semEmail ? ' <span class="badge bg-info text-dark">NIC</span>' : ''}</button>` : '')}</td>
         </tr>`).join('');
     const placaAtualUi = x.fila[x.atual]?.placa;
     const porVeiculoHtml = lote ? (x.filaOriginal || x.fila).map(v => {
@@ -760,7 +760,7 @@ function detranMontarHtmlRelatorio(x){
 
     const statusCadastro = n => n.id ? `Cadastrada (#${n.id})` : (n.erro ? `Não cadastrada - ${meEsc(n.erro)}` : 'Não cadastrada');
     const statusPdf = n => n.anexado ? 'Anexado' : (n.pdf ? 'PDF baixado, ainda não anexado' : (n.pdfErro ? meEsc(n.pdfErro) : 'Pendente'));
-    const statusEmail = n => (n.semEmail && !n.emailEnviado) ? 'Não enviar (não identificação do infrator)' : (n.emailEnviado ? `Enviado em ${meEsc(detranHoraBr(new Date(n.emailEnviado)))}` : 'Pendente');
+    const statusEmail = n => n.emailEnviado ? `Enviado em ${meEsc(detranHoraBr(new Date(n.emailEnviado)))}${n.semEmail ? ' (NIC - só auto)' : ''}` : (n.semEmail ? 'Pendente (NIC - só auto de infração)' : 'Pendente');
 
     const novasHtml = (x.novas || []).map(n => `
         <tr>
@@ -1761,7 +1761,7 @@ async function detranProcessarDados(d){
         x.resumo.novas++; pv.novas++;
         if(registro.codigo_barras){ x.resumo.codigos++; pv.codigos++; }
         detranEmpilharBoleto(ins.id, registro.numero_auto, n.debito);
-        detranLog(`${meEsc(placa)}: infração nova ${meEsc(registro.numero_auto)} cadastrada (multa #${ins.id})${registro.codigo_barras ? ' com código de barras' : ''}${detranEhDnit(registro.orgao_autuador) ? ' - órgão 300 (DNIT)' : ''}${item.semEmail ? ' - multa por não identificação do infrator: e-mail NÃO será enviado (regra)' : ''}.`, 'text-success');
+        detranLog(`${meEsc(placa)}: infração nova ${meEsc(registro.numero_auto)} cadastrada (multa #${ins.id})${registro.codigo_barras ? ' com código de barras' : ''}${detranEhDnit(registro.orgao_autuador) ? ' - órgão 300 (DNIT)' : ''}${item.semEmail ? ' - multa por não identificação do infrator: e-mail simplificado (só o auto de infração) será enviado' : ''}.`, 'text-success');
         if(!registro.data_limite_defesa) detranPendencia(`${meEsc(placa)} / ${meEsc(registro.numero_auto)}: o DETRAN não informou a data limite de defesa/indicação.`);
     }
 
@@ -1988,9 +1988,11 @@ async function detranAnexarPdfs(){
     detranPassarParaEmails();
 }
 
-// Infração nova que ainda precisa do e-mail (não enviado e fora da regra de não identificação).
+// Infração nova que ainda precisa do e-mail. Multa por não identificação do
+// infrator (semEmail) também entra aqui: recebe um e-mail simplificado, só
+// com o auto de infração (regra tratada em multas-terceiros-email.js).
 function detranEmailPendente(n){
-    return !!n.id && !n.emailEnviado && !n.semEmail && !(emailsPorMulta.get(n.id) || []).length;
+    return !!n.id && !n.emailEnviado && !(emailsPorMulta.get(n.id) || []).length;
 }
 
 function detranPassarParaEmails(){
@@ -2002,7 +2004,7 @@ function detranPassarParaEmails(){
     }
     x.fase = 'aguardando-email';
     const nic = x.novas.filter(n => n.id && n.semEmail).length;
-    x.aviso = {tipo: 'info', html: `${nic ? nic + ' multa(s) por não identificação do infrator cadastrada(s) sem e-mail (regra). ' : ''}${pendentes.length} infração(ões) nova(s) aguardando e-mail. Clique em <b>Preparar e-mail</b>: abre, uma de cada vez, a janela de e-mail já existente (destinatário = e-mail do proprietário cadastrado do veículo, PDF + requerimento anexados). Confira e clique em <b>ENVIAR E-MAIL</b> em cada uma.`};
+    x.aviso = {tipo: 'info', html: `${nic ? nic + ' multa(s) por não identificação do infrator (e-mail simplificado, só com o auto de infração). ' : ''}${pendentes.length} infração(ões) nova(s) aguardando e-mail. Clique em <b>Preparar e-mail</b>: abre, uma de cada vez, a janela de e-mail já existente (destinatário = e-mail do proprietário cadastrado do veículo, com os anexos corretos para cada tipo de multa). Confira e clique em <b>ENVIAR E-MAIL</b> em cada uma.`};
     detranRegistrarResumo();
     detranDesenhar();
 }
@@ -2016,11 +2018,6 @@ function detranIniciarEmails(){
 
 function detranAbrirEmail(multaId){
     const x = detranExec;
-    const item = x.novas.find(n => n.id === multaId);
-    if(item && item.semEmail){
-        alert('Multa por NÃO IDENTIFICAÇÃO DO INFRATOR: pela regra da consulta DETRAN, o e-mail com a infração e o requerimento não é enviado.');
-        return;
-    }
     if((emailsPorMulta.get(multaId) || []).length){
         alert('O e-mail desta multa já foi enviado (veja o histórico no envelope verde). Não será enviado de novo.');
         return;
@@ -2078,7 +2075,7 @@ function detranVerificarEmails(redesenhar){
         }
     });
     if(novoEnvio) detranProgressoSalvar();
-    const faltam = x.novas.filter(n => n.id && !n.emailEnviado && !n.semEmail);
+    const faltam = x.novas.filter(n => n.id && !n.emailEnviado);
     if(faltam.length === 0){
         detranFinalizar();
     } else if(redesenhar !== false){
@@ -2104,7 +2101,7 @@ function detranFinalizar(){
     detranLimparTimers();
     x.fase = 'fim';
     const totalFrota = (x.filaOriginal || x.fila).length;
-    x.novas.filter(n => n.id && !n.emailEnviado && !n.semEmail).forEach(n => {
+    x.novas.filter(n => n.id && !n.emailEnviado).forEach(n => {
         detranPendencia(`${meEsc(n.placa)} / ${meEsc(n.registro.numero_auto)}: e-mail ainda não enviado (use o envelope na linha da multa #${n.id}).`);
     });
     if(x.geral && Object.values(x.porVeiculo).filter(detranVeiculoConcluido).length < totalFrota){
