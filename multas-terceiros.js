@@ -936,12 +936,6 @@ function desenharModalVeiculosTerceiros(msg, tipoMsg){
         </div>
         <div class="modal-body">
             ${msg ? `<div class="alert alert-${tipoMsg || 'info'} py-2">${msg}</div>` : ''}
-            <div class="table-responsive mb-3">
-                <table class="table table-sm align-middle mb-0">
-                    <thead><tr><th>Placa</th><th>RENAVAM</th><th>UF</th><th>Proprietário</th><th>E-mail</th><th>Situação</th><th>Ações</th></tr></thead>
-                    <tbody>${linhas || '<tr><td colspan="7" class="text-muted">Nenhum veículo de terceiro cadastrado ainda.</td></tr>'}</tbody>
-                </table>
-            </div>
             <div class="border rounded p-3 bg-light">
                 <h6 class="mb-2">${v ? 'Editar veículo de terceiro' : 'Cadastrar veículo de terceiro'}</h6>
                 <div class="row g-2">
@@ -990,6 +984,12 @@ function desenharModalVeiculosTerceiros(msg, tipoMsg){
                     ${v ? '<button class="btn btn-sm btn-outline-secondary" onclick="cancelarEdicaoVeiculoTerceiro()">Cancelar edição</button>' : ''}
                 </div>
                 <div class="small text-muted mt-1">É o e-mail do proprietário que recebe automaticamente as infrações novas encontradas na consulta DETRAN. O e-mail de infração aceita vários endereços separados por ponto e vírgula. A UF/Documento indica em qual estado o veículo é registrado e qual portal do DETRAN a consulta deve abrir.</div>
+            </div>
+            <div class="table-responsive mb-3 mt-3">
+                <table class="table table-sm align-middle mb-0">
+                    <thead><tr><th>Placa</th><th>RENAVAM</th><th>UF</th><th>Proprietário</th><th>E-mail</th><th>Situação</th><th>Ações</th></tr></thead>
+                    <tbody>${linhas || '<tr><td colspan="7" class="text-muted">Nenhum veículo de terceiro cadastrado ainda.</td></tr>'}</tbody>
+                </table>
             </div>
         </div>
         <div class="modal-footer">
