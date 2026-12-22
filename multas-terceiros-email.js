@@ -28,6 +28,7 @@ const GOOGLE_CLIENT_ID = '484919012594-e21u9s65pe3e49g27h0ni6o56rhrkbok.apps.goo
 
 const EMAIL_REMETENTE = 'alugarveiculos@gmail.com';
 const NOME_REMETENTE = 'Alugar Veículos';
+const EMAIL_CC_PADRAO = 'mgrupo.adm@gmail.com';
 const DIAS_ANTECEDENCIA_INDICACAO = 10;
 const PASTA_DRIVE_MULTAS = 'Alugar Veículos - Multas (anexos do sistema)';
 const LIMITE_ANEXOS_BYTES = 18 * 1024 * 1024;   // Gmail aceita até 25 MB; o envio em base64 aumenta ~33%
@@ -1065,7 +1066,7 @@ function prepararEmail(multaIds, reenvio, escolhas){
     envioAtual.anexos = anexos.map((a, i) => Object.assign(a, {nomeEmail: nomes[i], incluir: true}));
 
     const para = reenvio ? (reenvio.destinatarios || []).join(', ') : (grupo.empresa ? grupo.empresa.emails.join(', ') : '');
-    const cc = reenvio ? (reenvio.cc || []).join(', ') : '';
+    const cc = reenvio ? (reenvio.cc || []).join(', ') : EMAIL_CC_PADRAO;
 
     const el = garantirModal('modalEmailMulta', 'modal-xl');
     el.querySelector('.modal-content').innerHTML = `
