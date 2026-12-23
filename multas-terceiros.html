@@ -303,8 +303,12 @@
 
                     <span id="contadorSelecaoCobranca" class="text-muted small"></span>
 
-                    <button id="btnConectarGoogle" class="btn btn-sm btn-outline-secondary ms-auto" onclick="conectarGoogle()" title="Login na conta alugarveiculos@gmail.com (necessário para anexar/ver PDFs e enviar e-mails)">
-                        <i class="bi bi-google"></i> Conectar Google
+                    <button id="btnConectarGoogle" class="btn btn-sm btn-outline-secondary ms-auto" onclick="conectarGoogle()" title="Login na conta alugarveiculos@gmail.com (necessário para anexar/ver PDFs - os anexos já salvos estão nessa conta)">
+                        <i class="bi bi-google"></i> Conectar Google (anexos)
+                    </button>
+
+                    <button id="btnConectarGoogleEnvio" class="btn btn-sm btn-outline-secondary" onclick="conectarGoogleEnvio()" title="Login na conta mgrupo.adm@gmail.com (necessário para enviar e-mail das infrações - conexão independente da conta de anexos)">
+                        <i class="bi bi-google"></i> Conectar Google (envio)
                     </button>
 
                 </div>

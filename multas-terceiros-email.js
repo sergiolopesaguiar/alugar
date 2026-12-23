@@ -4,6 +4,23 @@
 // destinatário é a empresa cliente responsável pelo veículo na data da
 // infração, aqui é sempre o dono do veículo, sem depender de data/contrato).
 //
+// DUAS CONEXÕES GOOGLE INDEPENDENTES NESTA ABA (2026-12):
+// - Anexos (Google Drive): continua na conta alugarveiculos@gmail.com -
+//   é onde já estão guardados todos os PDFs (auto de infração/boleto) já
+//   anexados até aqui. Variáveis/funções: googleToken, googleTokenClient,
+//   obterTokenGoogle(), googleFetch() (mantidos com o mesmo nome de sempre -
+//   inclusive multas-terceiros-detran.js já depende desses nomes para anexar
+//   PDF automaticamente após a consulta no DETRAN).
+// - Envio (Gmail): passou a ser a conta mgrupo.adm@gmail.com. Variáveis/
+//   funções próprias, independentes das de cima: googleTokenEnvio,
+//   googleTokenClientEnvio, obterTokenEnvio(), gmailFetch().
+// As duas ficam conectadas ao mesmo tempo, sem compartilhar sessão/token -
+// cada uma pede login e verifica a conta separadamente (cada clique abre o
+// seletor de conta do Google e o token só é aceito se o e-mail bater com o
+// esperado; senão é revogado na hora). Isso é só desta aba: a aba "Multas"
+// (frota própria, multas-email.js) é outro arquivo/outra página, com seu
+// próprio estado, e não é afetada por nada disso.
+//
 // SEGURANÇA - por que é assim:
 // O site é estático (GitHub Pages) e a chave do Supabase é pública, então
 // nada secreto pode ficar no código nem num servidor acessível por essa chave.
@@ -11,7 +28,7 @@
 //   Google Identity Services). Só o CLIENT ID fica no código - ele é público
 //   por natureza (não é segredo). O token de acesso vale ~1h e fica só na
 //   memória da página. Não há senha, refresh token nem "client secret".
-//   Só a conta alugarveiculos@gmail.com é aceita como remetente.
+//   Só a conta mgrupo.adm@gmail.com é aceita como remetente.
 // - PDFs: Google Drive da própria conta alugarveiculos@gmail.com, escopo
 //   drive.file (o sistema só enxerga os arquivos que ele mesmo criou). Os
 //   arquivos ficam privados, atrás do login Google. No Supabase ficam só os
@@ -24,9 +41,20 @@
 // no Google Cloud Console, com origem https://sergiolopesaguiar.github.io,
 // APIs Gmail e Drive ativadas, e colar o ID abaixo.
 
-const GOOGLE_CLIENT_ID = '484919012594-e21u9s65pe3e49g27h0ni6o56rhrkbok.apps.googleusercontent.com';   // projeto Google Cloud "alugar-sistema-multas" (conta alugarveiculos)
+const GOOGLE_CLIENT_ID = '484919012594-e21u9s65pe3e49g27h0ni6o56rhrkbok.apps.googleusercontent.com';   // projeto Google Cloud "alugar-sistema-multas" - usado para o Google Drive (anexos, conta alugarveiculos@gmail.com)
 
-const EMAIL_REMETENTE = 'alugarveiculos@gmail.com';
+// ID do cliente OAuth exclusivo da conta mgrupo.adm@gmail.com (envio/Gmail).
+// Ainda não existe um separado - enquanto isso o envio usa o mesmo client ID
+// acima (ainda funciona: o Google permite logar com qualquer conta nesse
+// client ID, e a verificação abaixo recusa quem não for mgrupo.adm@gmail.com).
+// Assim que for criado um 2º "ID do cliente OAuth" (Aplicativo da Web, mesma
+// origem https://sergiolopesaguiar.github.io) no Google Cloud Console, troque
+// o valor abaixo pelo novo ID para a separação ficar completa também do lado
+// do Google (hoje as duas contas usam o mesmo "app" OAuth).
+const GOOGLE_CLIENT_ID_ENVIO = GOOGLE_CLIENT_ID;
+
+const EMAIL_ANEXOS = 'alugarveiculos@gmail.com';   // conta do Google Drive (onde ficam os PDFs já anexados)
+const EMAIL_REMETENTE = 'mgrupo.adm@gmail.com';   // conta do Gmail (envio dos e-mails de infração)
 const NOME_REMETENTE = 'Alugar Veículos';
 const EMAIL_CC_PADRAO = 'mgrupo.adm@gmail.com';
 const DIAS_ANTECEDENCIA_INDICACAO = 10;
@@ -431,13 +459,15 @@ function exigirRecursosEmail(){
 }
 
 // ====================================================================== Google (OAuth / Drive / Gmail)
+//
+// Duas conexões Google independentes nesta aba - ver comentário no topo do
+// arquivo. "Google" (sem sufixo) = Drive/anexos, conta alugarveiculos@gmail.com.
+// "GoogleEnvio" = Gmail/envio, conta mgrupo.adm@gmail.com. Nada é compartilhado
+// entre as duas: tokens, clientes OAuth, pedidos pendentes e botões são todos
+// variáveis separadas.
 
-let googleToken = null;          // {access_token, expira_em}
-let googleTokenClient = null;
-
-function googleConfigurado(){
-    return !!GOOGLE_CLIENT_ID;
-}
+const ESCOPOS_ANEXOS = ['openid', 'email', 'https://www.googleapis.com/auth/drive.file'].join(' ');
+const ESCOPOS_ENVIO = ['openid', 'email', 'https://www.googleapis.com/auth/gmail.send'].join(' ');
 
 function carregarScriptGoogle(){
     if(window.google?.accounts?.oauth2) return Promise.resolve();
@@ -451,18 +481,22 @@ function carregarScriptGoogle(){
     });
 }
 
-// O navegador só deixa abrir o popup de login do Google como resposta direta
-// a um clique. Por isso o script do Google é carregado assim que a página
-// abre (e não na hora do clique), e o pedido de login é sempre o PRIMEIRO
-// passo das ações que precisam do Google (antes de qualquer outra espera).
+// -------------------------------------------------------------- anexos (Drive, alugarveiculos@gmail.com)
+
+let googleToken = null;          // {access_token, expira_em}
+let googleTokenClient = null;
 let googlePedidoPendente = null;   // {ok, falha} do pedido de token em andamento
+
+function googleConfigurado(){
+    return !!GOOGLE_CLIENT_ID;
+}
 
 function prepararClienteGoogle(){
     if(googleTokenClient || !googleConfigurado() || !window.google?.accounts?.oauth2) return;
     googleTokenClient = google.accounts.oauth2.initTokenClient({
         client_id: GOOGLE_CLIENT_ID,
-        scope: GOOGLE_ESCOPOS,
-        login_hint: EMAIL_REMETENTE,
+        scope: ESCOPOS_ANEXOS,
+        login_hint: EMAIL_ANEXOS,
         callback: r => {
             const p = googlePedidoPendente; googlePedidoPendente = null;
             if(!p) return;
@@ -472,7 +506,7 @@ function prepararClienteGoogle(){
             const p = googlePedidoPendente; googlePedidoPendente = null;
             if(!p) return;
             p.falha(new Error(e?.type === 'popup_failed_to_open'
-                ? 'o Chrome bloqueou a janela de login do Google. Clique no botão "Conectar Google" (acima da tabela) e depois tente de novo. Se continuar, permita pop-ups para este site.'
+                ? 'o Chrome bloqueou a janela de login do Google. Clique no botão "Conectar Google (anexos)" (acima da tabela) e depois tente de novo. Se continuar, permita pop-ups para este site.'
                 : 'login Google cancelado (' + (e?.type || 'erro') + ').'));
         }
     });
@@ -487,25 +521,28 @@ function atualizarBotaoGoogle(){
     if(!b) return;
     const ok = googleToken && googleToken.expira_em > Date.now() + 60000;
     b.className = 'btn btn-sm ' + (ok ? 'btn-outline-success' : 'btn-outline-secondary');
-    b.innerHTML = ok ? '<i class="bi bi-google"></i> Google conectado' : '<i class="bi bi-google"></i> Conectar Google';
+    b.innerHTML = ok
+        ? `<i class="bi bi-google"></i> Google conectado (anexos) <span class="opacity-75">- ${meEsc(EMAIL_ANEXOS)}</span>`
+        : '<i class="bi bi-google"></i> Conectar Google (anexos)';
 }
 
-// Botão "Conectar Google" (barra acima da tabela).
+// Botão "Conectar Google (anexos)" (barra acima da tabela).
 async function conectarGoogle(){
     try {
         await obterTokenGoogle();
     } catch(e){
-        alert('Não foi possível conectar ao Google: ' + e.message);
+        alert('Não foi possível conectar ao Google (anexos): ' + e.message);
     }
     atualizarBotaoGoogle();
 }
 
-// Pede (ou reaproveita) o token de acesso. Abre o popup do Google quando
-// necessário. Recusa qualquer conta que não seja alugarveiculos@gmail.com.
+// Pede (ou reaproveita) o token de acesso para os ANEXOS (Google Drive). Abre
+// o popup do Google quando necessário. Recusa qualquer conta que não seja
+// alugarveiculos@gmail.com (onde já estão guardados todos os PDFs anexados).
 async function obterTokenGoogle(){
 
     if(!googleConfigurado()){
-        throw new Error('Integração com o Google ainda não configurada: falta o ID do cliente OAuth (GOOGLE_CLIENT_ID em multas-email.js). Veja as instruções no topo desse arquivo.');
+        throw new Error('Integração com o Google (anexos) ainda não configurada: falta o ID do cliente OAuth (GOOGLE_CLIENT_ID em multas-terceiros-email.js). Veja as instruções no topo desse arquivo.');
     }
 
     if(googleToken && googleToken.expira_em > Date.now() + 60000){
@@ -523,14 +560,14 @@ async function obterTokenGoogle(){
         googleTokenClient.requestAccessToken({prompt: googleToken ? '' : 'consent'});
     });
 
-    if(!google.accounts.oauth2.hasGrantedAllScopes(resposta, 'https://www.googleapis.com/auth/gmail.send', 'https://www.googleapis.com/auth/drive.file')){
-        throw new Error('É preciso marcar TODAS as permissões pedidas (enviar e-mail e arquivos do Drive criados pelo sistema).');
+    if(!google.accounts.oauth2.hasGrantedAllScopes(resposta, 'https://www.googleapis.com/auth/drive.file')){
+        throw new Error('É preciso marcar a permissão pedida (arquivos do Drive criados pelo sistema).');
     }
 
     const info = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {headers: {Authorization: 'Bearer ' + resposta.access_token}}).then(r => r.json());
-    if(String(info.email || '').toLowerCase() !== EMAIL_REMETENTE){
+    if(String(info.email || '').toLowerCase() !== EMAIL_ANEXOS){
         try { google.accounts.oauth2.revoke(resposta.access_token); } catch(e){}
-        throw new Error(`A conta Google conectada (${info.email || 'desconhecida'}) não é ${EMAIL_REMETENTE}. Entre com a conta da Alugar Veículos.`);
+        throw new Error(`A conta Google conectada (${info.email || 'desconhecida'}) não é ${EMAIL_ANEXOS}. Entre com a conta onde os anexos já estão guardados.`);
     }
 
     googleToken = {access_token: resposta.access_token, expira_em: Date.now() + (Number(resposta.expires_in) || 3600) * 1000};
@@ -546,6 +583,117 @@ async function googleFetch(url, opcoes){
     const r = await fetch(url, opcoes);
     if(r.status === 401){
         googleToken = null;
+    }
+    if(!r.ok){
+        let detalhe = '';
+        try { detalhe = (await r.json()).error?.message || ''; } catch(e){}
+        throw new Error(`Google respondeu ${r.status}${detalhe ? ': ' + detalhe : ''}`);
+    }
+    return r;
+}
+
+// -------------------------------------------------------------- envio (Gmail, mgrupo.adm@gmail.com)
+
+let googleTokenEnvio = null;          // {access_token, expira_em}
+let googleTokenClientEnvio = null;
+let googlePedidoPendenteEnvio = null;
+
+function googleEnvioConfigurado(){
+    return !!GOOGLE_CLIENT_ID_ENVIO;
+}
+
+function prepararClienteGoogleEnvio(){
+    if(googleTokenClientEnvio || !googleEnvioConfigurado() || !window.google?.accounts?.oauth2) return;
+    googleTokenClientEnvio = google.accounts.oauth2.initTokenClient({
+        client_id: GOOGLE_CLIENT_ID_ENVIO,
+        scope: ESCOPOS_ENVIO,
+        login_hint: EMAIL_REMETENTE,
+        callback: r => {
+            const p = googlePedidoPendenteEnvio; googlePedidoPendenteEnvio = null;
+            if(!p) return;
+            r.error ? p.falha(new Error('Login Google recusado: ' + (r.error_description || r.error))) : p.ok(r);
+        },
+        error_callback: e => {
+            const p = googlePedidoPendenteEnvio; googlePedidoPendenteEnvio = null;
+            if(!p) return;
+            p.falha(new Error(e?.type === 'popup_failed_to_open'
+                ? 'o Chrome bloqueou a janela de login do Google. Clique no botão "Conectar Google (envio)" (acima da tabela) e depois tente de novo. Se continuar, permita pop-ups para este site.'
+                : 'login Google cancelado (' + (e?.type || 'erro') + ').'));
+        }
+    });
+}
+
+if(googleEnvioConfigurado() && typeof document !== 'undefined'){
+    carregarScriptGoogle().then(prepararClienteGoogleEnvio).catch(() => {});
+}
+
+function atualizarBotaoGoogleEnvio(){
+    const b = document.getElementById('btnConectarGoogleEnvio');
+    if(!b) return;
+    const ok = googleTokenEnvio && googleTokenEnvio.expira_em > Date.now() + 60000;
+    b.className = 'btn btn-sm ' + (ok ? 'btn-outline-success' : 'btn-outline-secondary');
+    b.innerHTML = ok
+        ? `<i class="bi bi-google"></i> Google conectado (envio) <span class="opacity-75">- ${meEsc(EMAIL_REMETENTE)}</span>`
+        : '<i class="bi bi-google"></i> Conectar Google (envio)';
+}
+
+// Botão "Conectar Google (envio)" (barra acima da tabela).
+async function conectarGoogleEnvio(){
+    try {
+        await obterTokenEnvio();
+    } catch(e){
+        alert('Não foi possível conectar ao Google (envio): ' + e.message);
+    }
+    atualizarBotaoGoogleEnvio();
+}
+
+// Pede (ou reaproveita) o token de acesso para o ENVIO (Gmail). Abre o popup
+// do Google quando necessário. Recusa qualquer conta que não seja
+// mgrupo.adm@gmail.com - bloqueia o envio em vez de mandar pela conta errada.
+async function obterTokenEnvio(){
+
+    if(!googleEnvioConfigurado()){
+        throw new Error('Integração com o Google (envio) ainda não configurada: falta o ID do cliente OAuth (GOOGLE_CLIENT_ID_ENVIO em multas-terceiros-email.js). Veja as instruções no topo desse arquivo.');
+    }
+
+    if(googleTokenEnvio && googleTokenEnvio.expira_em > Date.now() + 60000){
+        return googleTokenEnvio.access_token;
+    }
+
+    if(!googleTokenClientEnvio){
+        await carregarScriptGoogle();
+        prepararClienteGoogleEnvio();
+    }
+
+    const resposta = await new Promise((ok, falha) => {
+        if(googlePedidoPendenteEnvio) googlePedidoPendenteEnvio.falha(new Error('substituído por um novo pedido de login'));
+        googlePedidoPendenteEnvio = {ok, falha};
+        googleTokenClientEnvio.requestAccessToken({prompt: googleTokenEnvio ? '' : 'consent'});
+    });
+
+    if(!google.accounts.oauth2.hasGrantedAllScopes(resposta, 'https://www.googleapis.com/auth/gmail.send')){
+        throw new Error('É preciso marcar a permissão pedida (enviar e-mail).');
+    }
+
+    const info = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {headers: {Authorization: 'Bearer ' + resposta.access_token}}).then(r => r.json());
+    if(String(info.email || '').toLowerCase() !== EMAIL_REMETENTE){
+        try { google.accounts.oauth2.revoke(resposta.access_token); } catch(e){}
+        throw new Error(`A conta Google conectada (${info.email || 'desconhecida'}) não é ${EMAIL_REMETENTE}. O envio foi bloqueado para não mandar pela conta errada - entre com a conta ${EMAIL_REMETENTE}.`);
+    }
+
+    googleTokenEnvio = {access_token: resposta.access_token, expira_em: Date.now() + (Number(resposta.expires_in) || 3600) * 1000};
+    atualizarBotaoGoogleEnvio();
+    return googleTokenEnvio.access_token;
+
+}
+
+async function gmailFetch(url, opcoes){
+    const token = await obterTokenEnvio();
+    opcoes = opcoes || {};
+    opcoes.headers = Object.assign({}, opcoes.headers, {Authorization: 'Bearer ' + token});
+    const r = await fetch(url, opcoes);
+    if(r.status === 401){
+        googleTokenEnvio = null;
     }
     if(!r.ok){
         let detalhe = '';
@@ -607,7 +755,7 @@ function base64Url(str){
 }
 
 async function gmailEnviar(mime){
-    const r = await googleFetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+    const r = await gmailFetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({raw: base64Url(mime)})
@@ -711,7 +859,7 @@ function desenharModalAnexos(msg, tipoMsg){
                         <button id="btnAnexarPdf" class="btn btn-sm btn-primary w-100" onclick="anexarPdfs()"><i class="bi bi-upload"></i> Anexar</button>
                     </div>
                 </div>
-                <div class="small text-muted mt-1">Os arquivos ficam no Google Drive de ${EMAIL_REMETENTE} (privado). Pode anexar vários PDFs por multa.</div>
+                <div class="small text-muted mt-1">Os arquivos ficam no Google Drive de ${EMAIL_ANEXOS} (privado). Pode anexar vários PDFs por multa.</div>
             </div>
             <input id="anexoArquivoSubstituto" type="file" accept="application/pdf,.pdf" class="d-none">
         </div>`;
@@ -1201,16 +1349,31 @@ function atualizarAvisosEmail(){
     if(semPrazo.length) avisos.push(['danger', `Sem data limite para indicação cadastrada: ${semPrazo.map(i => meEsc(i.infracao || i.placa)).join(', ')}. Informe o prazo manualmente.`]);
     if((envioAtual.semClipe || []).length) avisos.push(['warning', `<i class="bi bi-paperclip"></i> Multa sem PDF no ícone de clipe: ${envioAtual.semClipe.map(m => '<b>' + meEsc((m.veiculos_terceiros?.placa || '') + ' / ' + (m.numero_auto || '#' + m.id)) + '</b>').join(', ')}.`]);
     if((envioAtual.requerimentoFaltando || []).length) avisos.push(['warning', `<i class="bi bi-file-earmark-text"></i> Requerimento escolhido sem arquivo no veículo (não será anexado): ${envioAtual.requerimentoFaltando.map(x => '<b>' + meEsc((x.m.veiculos_terceiros?.placa || '') + ' / ' + (x.m.numero_auto || '#' + x.m.id)) + '</b> (' + meEsc(TIPOS_ANEXO['requerimento_' + x.tipo]) + ')').join(', ')}.`]);
-    if(!googleConfigurado()) avisos.push(['secondary', 'Integração com o Gmail ainda não configurada (falta o ID do cliente OAuth do Google). O envio não vai funcionar até isso ser feito.']);
+    if(!googleConfigurado()) avisos.push(['secondary', 'Integração com o Google (anexos) ainda não configurada (falta o ID do cliente OAuth). O envio não vai funcionar até isso ser feito.']);
+    else if(!(googleToken && googleToken.expira_em > Date.now() + 60000)) avisos.push(['warning', `<i class="bi bi-google"></i> Conecte o Google (anexos) - conta ${meEsc(EMAIL_ANEXOS)} - para poder baixar os PDFs antes de enviar (botão "Conectar Google (anexos)" acima da tabela).`]);
+    if(!googleEnvioConfigurado()) avisos.push(['secondary', 'Integração com o Google (envio) ainda não configurada (falta o ID do cliente OAuth). O envio não vai funcionar até isso ser feito.']);
+    else if(!(googleTokenEnvio && googleTokenEnvio.expira_em > Date.now() + 60000)) avisos.push(['warning', `<i class="bi bi-google"></i> Conecte o Google (envio) - conta ${meEsc(EMAIL_REMETENTE)} - para poder enviar o e-mail (botão "Conectar Google (envio)" acima da tabela). O envio fica bloqueado enquanto essa conta não estiver conectada.`]);
     document.getElementById('emailAvisos').innerHTML = avisos.map(([t, m]) => `<div class="alert alert-${t} py-2 mb-2">${m}</div>`).join('');
 }
 
 async function enviarEmailPreparado(){
 
-    // Login Google primeiro (o popup só abre se for logo após o clique).
+    // Login Google primeiro (o popup só abre se for logo após o clique) - as
+    // DUAS contas são exigidas: anexos (Drive, alugarveiculos@gmail.com) para
+    // baixar os PDFs, e envio (Gmail, mgrupo.adm@gmail.com) para mandar o
+    // e-mail. Se qualquer uma não bater com a conta certa, obterTokenGoogle/
+    // obterTokenEnvio recusa e revoga o token - o envio fica bloqueado.
     if(!(googleToken && googleToken.expira_em > Date.now() + 60000)){
         try {
             await obterTokenGoogle();
+        } catch(e){
+            alert('O e-mail NÃO foi enviado: ' + e.message);
+            return;
+        }
+    }
+    if(!(googleTokenEnvio && googleTokenEnvio.expira_em > Date.now() + 60000)){
+        try {
+            await obterTokenEnvio();
         } catch(e){
             alert('O e-mail NÃO foi enviado: ' + e.message);
             return;
@@ -1242,7 +1405,7 @@ async function enviarEmailPreparado(){
 
     let enviado = null;
     try {
-        status.textContent = 'Conectando ao Google...';
+        status.textContent = 'Conectando ao Google (anexos)...';
         await obterTokenGoogle();
         status.textContent = 'Baixando os anexos do Drive...';
         const arquivos = [];
@@ -1250,6 +1413,8 @@ async function enviarEmailPreparado(){
             const blob = await driveBaixar(a.drive_file_id);
             arquivos.push({nome: a.nomeEmail, bytes: new Uint8Array(await blob.arrayBuffer())});
         }
+        status.textContent = 'Conectando ao Google (envio)...';
+        await obterTokenEnvio();
         status.textContent = 'Enviando pelo Gmail...';
         const mime = montarMime({de: EMAIL_REMETENTE, nomeDe: NOME_REMETENTE, para, cc, assunto, texto, anexos: arquivos});
         enviado = await gmailEnviar(mime);
