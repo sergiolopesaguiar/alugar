@@ -77,6 +77,28 @@ async function login(){
     localStorage.setItem('usuarioLogado', usuario);
     localStorage.setItem('usuarioAdmin', linha.is_admin ? 'sim' : 'nao');
 
+    // Sessão real, validada no servidor (tabela "sessoes"), usada pela aba
+    // "Multas - Carros de Terceiros" para autorizar o envio de e-mails pela
+    // Edge Function sem nunca expor o token do Google ao navegador. É um
+    // acréscimo: não troca nem substitui o login acima (logado/usuarioLogado/
+    // usuarioAdmin), que continua funcionando exatamente como antes para
+    // todas as outras páginas, inclusive a aba "Multas" da frota própria.
+    try{
+        const { data: sessaoData, error: sessaoError } = await supabaseClient.rpc('criar_sessao', {
+            p_usuario: usuario,
+            p_senha: senha
+        });
+        const sessaoLinha = (sessaoData || [])[0];
+        if(!sessaoError && sessaoLinha && sessaoLinha.token){
+            localStorage.setItem('sessaoToken', sessaoLinha.token);
+            localStorage.setItem('sessaoExpiraEm', sessaoLinha.expira_em);
+        } else if(sessaoError){
+            console.error('Falha ao criar sessão de servidor:', sessaoError.message);
+        }
+    } catch(e){
+        console.error('Falha ao criar sessão de servidor:', e);
+    }
+
     mostrarDashboard();
     aplicarEstadoMenu();
     if(typeof carregar === 'function'){
@@ -90,6 +112,8 @@ function logout(){
     localStorage.removeItem('logado');
     localStorage.removeItem('usuarioLogado');
     localStorage.removeItem('usuarioAdmin');
+    localStorage.removeItem('sessaoToken');
+    localStorage.removeItem('sessaoExpiraEm');
     mostrarLogin();
 }
 
